@@ -116,6 +116,11 @@ const DEFAULT_TEMPLATES: Record<string, { subject: string; content: string; butt
     content: 'Dear [Client Name],\n\nYour appointment for [Treatment Title] on [Date & Time] has been officially confirmed. We look forward to welcoming you.',
     button_text: 'Complete Digital Consultation'
   },
+  reminder: {
+    subject: 'Reminder: Your Calm Drift Sanctuary Appointment Tomorrow',
+    content: 'Hi {{client_name}},\n\nJust a gentle reminder of your {{treatment_title}} appointment tomorrow at {{appointment_time}}.\n\nWe look forward to welcoming you.',
+    button_text: 'Complete Digital Consultation'
+  },
   reschedule_email: {
     subject: 'Appointment Rescheduled - Calm Drift Sanctuary',
     content: 'Dear [Client Name],\n\nYour appointment has been successfully rescheduled to a new time slot.',
@@ -311,9 +316,9 @@ export default function AdminDashboard() {
         const activeTmpl = loadedTemplates.find((t: any) => t.key === editingTemplateKey);
         const defaults = DEFAULT_TEMPLATES[editingTemplateKey] || { subject: '', content: '', button_text: '' };
         
-        setTemplateSubject(activeTmpl?.subject || defaults.subject);
+        setTemplateSubject(activeTmpl?.subject || activeTmpl?.title || defaults.subject);
         setTemplateContent(activeTmpl?.content || defaults.content);
-        setTemplateButtonText(activeTmpl?.button_text || defaults.button_text);
+        setTemplateButtonText(activeTmpl?.button_text ?? defaults.button_text);
         setTemplateButtonUrl(activeTmpl?.button_url || '');
 
         setLoading(false);
@@ -363,9 +368,9 @@ export default function AdminDashboard() {
     const found = templates.find((t) => t.key === key);
     const defaults = DEFAULT_TEMPLATES[key] || { subject: '', content: '', button_text: '' };
 
-    setTemplateSubject(found?.subject || defaults.subject);
+    setTemplateSubject(found?.subject || found?.title || defaults.subject);
     setTemplateContent(found?.content || defaults.content);
-    setTemplateButtonText(found?.button_text || defaults.button_text);
+    setTemplateButtonText(found?.button_text ?? defaults.button_text);
     setTemplateButtonUrl(found?.button_url || '');
   };
 
@@ -374,6 +379,7 @@ export default function AdminDashboard() {
     const payload = {
       type: 'template',
       key: editingTemplateKey,
+      title: templateSubject,
       subject: templateSubject,
       content: templateContent,
       button_text: templateButtonText,
@@ -1531,9 +1537,9 @@ export default function AdminDashboard() {
             <div className="p-4 bg-[#FAF9F6] border rounded-xl space-y-2 text-xs">
               <span className="font-semibold uppercase tracking-wider text-[#693F00]">Available Dynamic Keys:</span>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-600">
-                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Client Name]</code> — Client's name</div>
-                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Treatment Title]</code> — Treatment name</div>
-                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Date & Time]</code> — Appointment slot</div>
+                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Client Name]</code> / <code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">{'{{client_name}}'}</code></div>
+                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Treatment Title]</code> / <code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">{'{{treatment_title}}'}</code></div>
+                <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Date & Time]</code> / <code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">{'{{appointment_time}}'}</code></div>
                 <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Duration]</code> — Session length</div>
                 <div><code className="bg-white px-1.5 py-0.5 rounded border text-[#693F00] font-mono">[Price]</code> — Total price</div>
               </div>
@@ -1544,6 +1550,7 @@ export default function AdminDashboard() {
                 <label className="block text-xs font-semibold uppercase mb-1">Select Email Template</label>
                 <select value={editingTemplateKey} onChange={(e) => handleTemplateChange(e.target.value)} className="w-full p-3 border rounded-xl text-sm bg-white">
                   <option value="confirmation_email">Booking Confirmation Email</option>
+                  <option value="reminder">24-Hour Appointment Reminder Email</option>
                   <option value="reschedule_email">Appointment Reschedule Notification Email</option>
                   <option value="cancellation_email">Appointment Cancellation Notification Email</option>
                   <option value="consultation_email">Consultation Form Intake Request Email</option>
@@ -1747,4 +1754,3 @@ export default function AdminDashboard() {
     </main>
   );
 }
-
