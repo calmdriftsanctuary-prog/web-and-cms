@@ -30,6 +30,8 @@ interface Booking {
   marketing_opt_in_at?: string;
   price_override?: number;
   override_reason?: string;
+  is_pending_link?: boolean;
+  available_times?: string[];
   treatments?: { id: string; title: string; duration_minutes: number; price_gbp: number };
   consultations?: Consultation[];
 }
@@ -57,6 +59,13 @@ interface ClientRecord {
   totalSpend: number;
   bookingsCount: number;
 }
+
+const isPendingLinkBooking = (b: Booking) =>
+  Boolean(
+    b.is_pending_link ||
+      b.status === 'pending_link' ||
+      (typeof b.notes === 'string' && b.notes.includes('Generated Link'))
+  );
 
 // Helper function to format UTC time strings correctly without browser hour shifting
 const formatUTCTime = (isoString: string) => {
@@ -194,7 +203,7 @@ export default function AdminCalendarPage() {
       setEditTreatmentId(selectedBooking.treatment_id || selectedBooking.treatments?.id || '');
       setEditPriceOverride(selectedBooking.price_override !== undefined && selectedBooking.price_override !== null ? String(selectedBooking.price_override) : '');
       setEditOverrideReason(selectedBooking.override_reason || '');
-      setSendEmailUpdate(false);
+      setSendEmailUpdate(!isPendingLinkBooking(selectedBooking) && Boolean(selectedBooking.client_email));
     }
   }, [selectedBooking]);
 
@@ -293,11 +302,11 @@ export default function AdminCalendarPage() {
     const res = await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        type: 'send_consultation_email', 
-        bookingId: bookingId, 
-        email: clientEmail, 
-        name: clientName 
+      body: JSON.stringify({
+        type: 'send_consultation_email',
+        bookingId: bookingId,
+        email: clientEmail,
+        name: clientName,
       }),
     });
 
@@ -310,10 +319,16 @@ export default function AdminCalendarPage() {
 
   const handleCancelBooking = async (id: string) => {
     if (!confirm('Are you sure you want to cancel this appointment?')) return;
+    const isPending = selectedBooking ? isPendingLinkBooking(selectedBooking) : false;
     await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'update_booking_status', id, status: 'cancelled', trigger_email: 'cancellation' }),
+      body: JSON.stringify({
+        type: isPending ? 'delete_pending_link' : 'update_booking_status',
+        id,
+        status: 'cancelled',
+        trigger_email: isPending ? undefined : 'cancellation',
+      }),
     });
     setSelectedBooking(null);
     setIsEditingBooking(false);
@@ -328,20 +343,41 @@ export default function AdminCalendarPage() {
     const treatment = treatments.find(t => t.id === editTreatmentId);
     const duration = treatment ? treatment.duration_minutes : 60;
     const endDateTime = new Date(startDateTime.getTime() + duration * 60000);
+    const pendingLink = isPendingLinkBooking(selectedBooking);
+
+    const parsedOverride = editPriceOverride !== '' ? parseFloat(editPriceOverride) : null;
+    const computedPrice = parsedOverride !== null && !isNaN(parsedOverride)
+      ? parsedOverride
+      : (treatment ? Number(treatment.price_gbp) : (selectedBooking.price_override ?? 0));
+
+    const payload = pendingLink
+      ? {
+          type: 'update_pending_link',
+          id: selectedBooking.id,
+          treatment_id: editTreatmentId || null,
+          target_date: editDate,
+          start_time: startDateTime.toISOString(),
+          end_time: endDateTime.toISOString(),
+          final_price: computedPrice,
+          price_override: parsedOverride !== null && !isNaN(parsedOverride) ? parsedOverride : null,
+          override_reason: parsedOverride !== null && !isNaN(parsedOverride) ? editOverrideReason : null,
+          send_email: false,
+        }
+      : {
+          type: 'update_booking_full',
+          id: selectedBooking.id,
+          treatment_id: editTreatmentId || null,
+          start_time: startDateTime.toISOString(),
+          end_time: endDateTime.toISOString(),
+          price_override: parsedOverride !== null && !isNaN(parsedOverride) ? parsedOverride : null,
+          override_reason: parsedOverride !== null && !isNaN(parsedOverride) ? editOverrideReason : null,
+          send_email: sendEmailUpdate && Boolean(selectedBooking.client_email),
+        };
 
     const res = await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'update_booking_full',
-        id: selectedBooking.id,
-        treatment_id: editTreatmentId || null,
-        start_time: startDateTime.toISOString(),
-        end_time: endDateTime.toISOString(),
-        price_override: editPriceOverride ? parseFloat(editPriceOverride) : null,
-        override_reason: editPriceOverride ? editOverrideReason : null,
-        send_email: sendEmailUpdate,
-      }),
+      body: JSON.stringify(payload),
     });
 
     if (res.ok) {
@@ -350,7 +386,14 @@ export default function AdminCalendarPage() {
       setSelectedBooking(null);
       loadData();
     } else {
-      alert('Failed to update appointment.');
+      let errMsg = 'Failed to update appointment.';
+      try {
+        const errData = await res.json();
+        if (errData?.error) errMsg = `Failed to update appointment: ${errData.error}`;
+      } catch {
+        // Keep default message
+      }
+      alert(errMsg);
     }
   };
 
@@ -512,7 +555,7 @@ export default function AdminCalendarPage() {
                   .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime());
                 const isToday = new Date().toISOString().startsWith(dateStr);
 
-                if (dayBookings.length === 0 && dayBlocks.length === 0) return null; // Keep month view clean by showing active days
+                if (dayBookings.length === 0 && dayBlocks.length === 0) return null;
 
                 return (
                   <div key={dateStr} className={`p-4 rounded-2xl border space-y-3 ${isToday ? 'border-[#693F00] bg-[#FAF9F6]' : 'border-stone-200'}`}>
@@ -526,7 +569,7 @@ export default function AdminCalendarPage() {
 
                     <div className="space-y-2">
                       {dayBookings.map(b => {
-                        const isPendingLink = b.status === 'pending_link' || (b.notes && b.notes.includes('Generated Link'));
+                        const isPendingLink = isPendingLinkBooking(b);
                         return (
                           <div
                             key={b.id}
@@ -609,7 +652,7 @@ export default function AdminCalendarPage() {
                     ) : (
                       <div className="space-y-2">
                         {dayBookings.map(b => {
-                          const isPendingLink = b.status === 'pending_link' || (b.notes && b.notes.includes('Generated Link'));
+                          const isPendingLink = isPendingLinkBooking(b);
                           return (
                             <div
                               key={b.id}
@@ -687,7 +730,7 @@ export default function AdminCalendarPage() {
                   .filter(b => b.start_time && b.start_time.startsWith(currentDate.toISOString().split('T')[0]) && b.status !== 'cancelled')
                   .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime())
                   .map(b => {
-                    const isPendingLink = b.status === 'pending_link' || (b.notes && b.notes.includes('Generated Link'));
+                    const isPendingLink = isPendingLinkBooking(b);
                     return (
                       <div
                         key={b.id}
@@ -725,8 +768,8 @@ export default function AdminCalendarPage() {
               <div className="flex justify-between items-start border-b pb-3">
                 <div>
                   <h3 className="font-serif text-xl text-[#2C332B]">{selectedBooking.client_name}</h3>
-                  <span className={`text-[10px] px-2 py-0.5 uppercase rounded-full font-bold ${selectedBooking.status === 'pending_link' ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-700'}`}>
-                    {selectedBooking.status === 'pending_link' ? 'Pending Link' : (selectedBooking.status || 'Confirmed')}
+                  <span className={`text-[10px] px-2 py-0.5 uppercase rounded-full font-bold ${isPendingLinkBooking(selectedBooking) ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-700'}`}>
+                    {isPendingLinkBooking(selectedBooking) ? 'Pending Link' : (selectedBooking.status || 'Confirmed')}
                   </span>
                 </div>
                 <button onClick={() => { setSelectedBooking(null); setIsEditingBooking(false); }} className="text-xs text-gray-400 hover:text-black font-bold text-lg">&times;</button>
@@ -763,18 +806,20 @@ export default function AdminCalendarPage() {
                     </div>
                   )}
 
-                  <div className="flex items-center space-x-2 py-2 bg-[#FAF9F6] p-3 rounded-xl border border-[#E5E7EB]">
-                    <input
-                      type="checkbox"
-                      id="sendEmailCheckbox"
-                      checked={sendEmailUpdate}
-                      onChange={(e) => setSendEmailUpdate(e.target.checked)}
-                      className="h-4 w-4 rounded border-stone-300 text-[#693F00] focus:ring-[#693F00] cursor-pointer"
-                    />
-                    <label htmlFor="sendEmailCheckbox" className="text-xs font-medium text-[#2C332B] select-none cursor-pointer">
-                      Send update email notification to client
-                    </label>
-                  </div>
+                  {!isPendingLinkBooking(selectedBooking) && selectedBooking.client_email && (
+                    <div className="flex items-center space-x-2 py-2 bg-[#FAF9F6] p-3 rounded-xl border border-[#E5E7EB]">
+                      <input
+                        type="checkbox"
+                        id="sendEmailCheckbox"
+                        checked={sendEmailUpdate}
+                        onChange={(e) => setSendEmailUpdate(e.target.checked)}
+                        className="h-4 w-4 rounded border-stone-300 text-[#693F00] focus:ring-[#693F00] cursor-pointer"
+                      />
+                      <label htmlFor="sendEmailCheckbox" className="text-xs font-medium text-[#2C332B] select-none cursor-pointer">
+                        Send update email notification to client
+                      </label>
+                    </div>
+                  )}
 
                   <div className="flex space-x-2 pt-2">
                     <button type="button" onClick={() => setIsEditingBooking(false)} className="w-1/2 py-2.5 border rounded-xl uppercase font-semibold">Cancel</button>
@@ -784,8 +829,8 @@ export default function AdminCalendarPage() {
               ) : (
                 <>
                   <div className="text-xs space-y-1.5 text-[#6B7280]">
-                    <p><strong>Email:</strong> {selectedBooking.client_email}</p>
-                    <p><strong>Phone:</strong> {selectedBooking.client_phone}</p>
+                    <p><strong>Email:</strong> {selectedBooking.client_email || 'Pending client booking'}</p>
+                    <p><strong>Phone:</strong> {selectedBooking.client_phone || 'Pending client booking'}</p>
                     <p><strong>Treatment:</strong> {selectedBooking.treatments?.title || 'Custom Appointment'} (£{selectedBooking.price_override ?? selectedBooking.treatments?.price_gbp ?? 0})</p>
                     {selectedBooking.price_override !== undefined && selectedBooking.price_override !== null && (
                       <p className="text-emerald-700 italic">Price overridden (Reason: {selectedBooking.override_reason})</p>
@@ -812,12 +857,14 @@ export default function AdminCalendarPage() {
                     ) : (
                       <div className="p-4 bg-[#FAF9F6] border rounded-xl space-y-2 text-xs">
                         <p className="text-amber-700 italic">No consultation form completed yet.</p>
-                        <button 
-                          onClick={() => handleSendConsultationEmail(selectedBooking.id, selectedBooking.client_email, selectedBooking.client_name)} 
-                          className="mt-2 w-full py-2 bg-[#693F00] text-white text-[10px] uppercase rounded-lg flex items-center justify-center space-x-1"
-                        >
-                          <Send className="w-3 h-3" /> <span>Trigger Form Email</span>
-                        </button>
+                        {!isPendingLinkBooking(selectedBooking) && selectedBooking.client_email && (
+                          <button
+                            onClick={() => handleSendConsultationEmail(selectedBooking.id, selectedBooking.client_email, selectedBooking.client_name)}
+                            className="mt-2 w-full py-2 bg-[#693F00] text-white text-[10px] uppercase rounded-lg flex items-center justify-center space-x-1"
+                          >
+                            <Send className="w-3 h-3" /> <span>Trigger Form Email</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -827,7 +874,7 @@ export default function AdminCalendarPage() {
                       <RefreshCw className="w-3.5 h-3.5" /> <span>Edit Appointment</span>
                     </button>
                     <button onClick={() => handleCancelBooking(selectedBooking.id)} className="w-full py-2.5 bg-red-50 text-red-600 border border-red-200 text-xs uppercase rounded-xl flex items-center justify-center space-x-1.5 hover:bg-red-100">
-                      <XCircle className="w-3.5 h-3.5" /> <span>Cancel Appointment</span>
+                      <XCircle className="w-3.5 h-3.5" /> <span>{isPendingLinkBooking(selectedBooking) ? 'Delete Pending Link' : 'Cancel Appointment'}</span>
                     </button>
                   </div>
                 </>
