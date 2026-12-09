@@ -216,7 +216,7 @@ export default function HomePage() {
           {content.hero_heading ? content.hero_heading.toLowerCase() : 'rest, restore, and reconnect.'}
         </h1>
         <p className="text-sm sm:text-base text-gray-600 max-w-xl mx-auto font-light leading-relaxed lowercase">
-          {content.hero_subtext ? content.hero_subtext.toLowerCase() : 'tailored massages and holistic rituals designed to ease tension and bring balance to your wellbeing.'}
+          {content.hero_subtext ? content.hero_subtext.toLowerCase() : 'home based studio in Talke, Stoke-on-Trent offering tailored massages and holistic rituals designed to ease tension and bring balance to your wellbeing.'}
         </p>
       </section>
 
