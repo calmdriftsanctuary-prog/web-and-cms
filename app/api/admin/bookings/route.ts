@@ -92,7 +92,7 @@ export async function GET(request: Request) {
 
       for (const link of (linkData || [])) {
         const targetTimeStr = (link.available_times && link.available_times.length > 0) ? link.available_times[0] : '10:00';
-        
+
         let hours = 10;
         let minutes = 0;
         try {
@@ -138,10 +138,11 @@ export async function GET(request: Request) {
           start_time: startDate.toISOString(),
           end_time: endDate.toISOString(),
           status: 'pending_link',
+          is_pending_link: true,
           notes: `Generated Link (Token: ${link.token})`,
           treatment_id: link.treatment_id,
           price_override: link.final_price ?? link.bespoke_price,
-          override_reason: link.discount_amount ? `Discount applied: £${link.discount_amount}` : 'Generated Custom Link',
+          override_reason: link.override_reason || (link.discount_amount ? `Discount applied: £${link.discount_amount}` : 'Generated Custom Link'),
           treatments: matchedTreatment || {
             title: link.bespoke_title || 'Custom Bespoke Package',
             duration_minutes: durationMins,
@@ -201,12 +202,12 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { type, id, status, treatment_id, start_time, end_time, notes, trigger_email, price_override, override_reason, send_email } = body;
+    const { type, id, status, treatment_id, start_time, end_time, notes, trigger_email, price_override, override_reason, send_email, target_date, final_price } = body;
 
     if (type === 'generate_link_booking') {
       const { treatment_id, start_time, client_name, client_email, client_phone, price_override, override_reason } = body;
       const token = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
-      
+
       const { data: treatment } = await supabase.from('treatments').select('*').eq('id', treatment_id).single();
       const finalPrice = price_override !== undefined && price_override !== null && price_override !== '' ? Number(price_override) : (treatment?.price_gbp || 0);
 
@@ -229,6 +230,81 @@ export async function POST(request: Request) {
 
       if (linkErr) throw linkErr;
       return NextResponse.json({ success: true, bookingId: newLink.id, token });
+    }
+
+    if (type === 'update_pending_link') {
+      if (!id) {
+        return NextResponse.json({ error: 'Pending link ID is required' }, { status: 400 });
+      }
+
+      const rawId = String(id).replace(/^link-/, '');
+      const datePart = target_date || (typeof start_time === 'string' ? start_time.split('T')[0] : undefined);
+      const timePart = typeof start_time === 'string' && start_time.includes('T')
+        ? start_time.split('T')[1].substring(0, 5)
+        : undefined;
+
+      const linkUpdate: Record<string, any> = {};
+      if (treatment_id !== undefined) linkUpdate.treatment_id = treatment_id || null;
+      if (datePart) linkUpdate.target_date = datePart;
+      if (timePart) linkUpdate.available_times = [timePart];
+      if (final_price !== undefined && final_price !== null && !Number.isNaN(Number(final_price))) {
+        linkUpdate.final_price = Number(final_price);
+      }
+      if (price_override !== undefined) {
+        linkUpdate.price_override = price_override;
+      }
+      if (override_reason !== undefined) {
+        linkUpdate.override_reason = override_reason;
+      }
+
+      const { data: updatedById, error: byIdErr } = await supabase
+        .from('custom_booking_links')
+        .update(linkUpdate)
+        .eq('id', rawId)
+        .select();
+
+      if (byIdErr) throw byIdErr;
+
+      if (!updatedById || updatedById.length === 0) {
+        const { data: updatedByToken, error: byTokenErr } = await supabase
+          .from('custom_booking_links')
+          .update(linkUpdate)
+          .eq('token', rawId)
+          .select();
+
+        if (byTokenErr) throw byTokenErr;
+        if (!updatedByToken || updatedByToken.length === 0) {
+          return NextResponse.json({ error: 'Pending link record not found' }, { status: 404 });
+        }
+      }
+
+      return NextResponse.json({ success: true, message: 'Pending link updated successfully' });
+    }
+
+    if (type === 'delete_pending_link') {
+      if (!id) {
+        return NextResponse.json({ error: 'Pending link ID is required' }, { status: 400 });
+      }
+
+      const rawId = String(id).replace(/^link-/, '');
+      const { data: deletedById, error: byIdErr } = await supabase
+        .from('custom_booking_links')
+        .delete()
+        .eq('id', rawId)
+        .select();
+
+      if (byIdErr) throw byIdErr;
+
+      if (!deletedById || deletedById.length === 0) {
+        const { error: byTokenErr } = await supabase
+          .from('custom_booking_links')
+          .delete()
+          .eq('token', rawId);
+
+        if (byTokenErr) throw byTokenErr;
+      }
+
+      return NextResponse.json({ success: true, message: 'Pending link deleted successfully' });
     }
 
     if (type === 'page_content') {
