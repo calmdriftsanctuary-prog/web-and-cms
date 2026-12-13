@@ -2,7 +2,17 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Sparkles, ChevronLeft, ChevronRight, XCircle, Send, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Sparkles, ChevronLeft, ChevronRight, XCircle, Send, Plus, RefreshCw, Trash2, FileText } from 'lucide-react';
+import { formatUKDateTime } from '@/lib/formatDate';
+
+interface PostTreatmentNote {
+  id: string;
+  booking_id?: string;
+  treatment_title?: string;
+  note: string;
+  recorded_at?: string;
+  uk_timestamp: string;
+}
 
 interface Consultation {
   id: string;
@@ -32,6 +42,7 @@ interface Booking {
   override_reason?: string;
   is_pending_link?: boolean;
   available_times?: string[];
+  post_treatment_notes?: PostTreatmentNote[];
   treatments?: { id: string; title: string; duration_minutes: number; price_gbp: number };
   consultations?: Consultation[];
 }
@@ -60,6 +71,8 @@ interface ClientRecord {
   bookingsCount: number;
 }
 
+const BESPOKE_OPTION = '__bespoke__';
+
 const isPendingLinkBooking = (b: Booking) =>
   Boolean(
     b.is_pending_link ||
@@ -77,6 +90,23 @@ const formatUTCTime = (isoString: string) => {
   return `${hours}:${minutes}`;
 };
 
+function parseNotesFromBooking(booking: Booking): PostTreatmentNote[] {
+  if (Array.isArray(booking.post_treatment_notes) && booking.post_treatment_notes.length > 0) {
+    return booking.post_treatment_notes;
+  }
+  if (!booking.notes) return [];
+  const lines = booking.notes.split('\n').filter((line) => line.includes('[Post-Treatment') || line.includes('[CRM Treatment Note'));
+  return lines.map((line, index) => {
+    const match = line.match(/^\[(?:Post-Treatment|CRM Treatment Note)\s*·\s*([^\]]+)\]\s*(.*)$/);
+    return {
+      id: `parsed-${booking.id}-${index}`,
+      booking_id: booking.id,
+      uk_timestamp: match?.[1]?.trim() || 'Recorded',
+      note: match?.[2]?.trim() || line,
+    };
+  });
+}
+
 export default function AdminCalendarPage() {
   const [viewMode, setViewMode] = useState<'month' | 'week' | 'day'>('day');
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
@@ -87,11 +117,19 @@ export default function AdminCalendarPage() {
   const [loading, setLoading] = useState(true);
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
 
-  // Edit appointment state
+  // Post-treatment notes state on selected booking
+  const [noteInput, setNoteInput] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
+  // Edit appointment state (includes Bespoke Package dropdown option)
   const [isEditingBooking, setIsEditingBooking] = useState(false);
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editTreatmentId, setEditTreatmentId] = useState('');
+  const [editBespokeTitle, setEditBespokeTitle] = useState('');
+  const [editBespokeDuration, setEditBespokeDuration] = useState<number>(60);
+  const [editBespokePrice, setEditBespokePrice] = useState('');
+  const [editBespokeDetails, setEditBespokeDetails] = useState('');
   const [editPriceOverride, setEditPriceOverride] = useState('');
   const [editOverrideReason, setEditOverrideReason] = useState('');
   const [sendEmailUpdate, setSendEmailUpdate] = useState(false);
@@ -103,9 +141,13 @@ export default function AdminCalendarPage() {
   const [editBlockEnd, setEditBlockEnd] = useState('');
   const [editBlockReason, setEditBlockReason] = useState('');
 
-  // Manual Booking Modal state
+  // Manual Booking Modal state (also supports Bespoke Package dropdown option)
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [selectedTreatmentId, setSelectedTreatmentId] = useState('');
+  const [manualBespokeTitle, setManualBespokeTitle] = useState('');
+  const [manualBespokeDuration, setManualBespokeDuration] = useState<number>(60);
+  const [manualBespokePrice, setManualBespokePrice] = useState('');
+  const [manualBespokeDetails, setManualBespokeDetails] = useState('');
   const [bookingDateStr, setBookingDateStr] = useState(new Date().toISOString().split('T')[0]);
   const [clientMode, setClientMode] = useState<'existing' | 'new'>('existing');
   const [selectedExistingClientEmail, setSelectedExistingClientEmail] = useState('');
@@ -189,6 +231,7 @@ export default function AdminCalendarPage() {
 
   useEffect(() => {
     if (selectedBooking && selectedBooking.start_time) {
+      setNoteInput('');
       const start = new Date(selectedBooking.start_time);
       if (!isNaN(start.getTime())) {
         const year = start.getUTCFullYear();
@@ -200,7 +243,18 @@ export default function AdminCalendarPage() {
         setEditDate(`${year}-${month}-${day}`);
         setEditTime(`${hours}:${minutes}`);
       }
-      setEditTreatmentId(selectedBooking.treatment_id || selectedBooking.treatments?.id || '');
+
+      const hasBespoke = Boolean(selectedBooking.override_reason && selectedBooking.override_reason.toLowerCase().includes('bespoke'));
+      setEditTreatmentId(hasBespoke ? BESPOKE_OPTION : (selectedBooking.treatment_id || selectedBooking.treatments?.id || ''));
+      setEditBespokeTitle(hasBespoke ? (selectedBooking.override_reason || '') : '');
+      setEditBespokeDuration(selectedBooking.treatments?.duration_minutes || 60);
+      setEditBespokePrice(
+        selectedBooking.price_override !== undefined && selectedBooking.price_override !== null
+          ? String(selectedBooking.price_override)
+          : String(selectedBooking.treatments?.price_gbp ?? '')
+      );
+      setEditBespokeDetails('');
+
       setEditPriceOverride(selectedBooking.price_override !== undefined && selectedBooking.price_override !== null ? String(selectedBooking.price_override) : '');
       setEditOverrideReason(selectedBooking.override_reason || '');
       setSendEmailUpdate(!isPendingLinkBooking(selectedBooking) && Boolean(selectedBooking.client_email));
@@ -317,19 +371,88 @@ export default function AdminCalendarPage() {
     }
   };
 
+  const handleAddPostTreatmentNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBooking || !noteInput.trim()) return;
+
+    setSavingNote(true);
+    try {
+      const res = await fetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'add_post_treatment_note',
+          id: selectedBooking.id,
+          note: noteInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save post-treatment note');
+
+      const newNote: PostTreatmentNote = data.note || {
+        id: `note-${Date.now()}`,
+        booking_id: selectedBooking.id,
+        treatment_title: selectedBooking.treatments?.title || selectedBooking.override_reason || 'Treatment',
+        note: noteInput.trim(),
+        uk_timestamp: formatUKDateTime(new Date().toISOString()),
+      };
+
+      const formattedLine = `[Post-Treatment · ${newNote.uk_timestamp} · ${newNote.treatment_title || 'Treatment'}] ${newNote.note}`;
+      const updatedBooking: Booking = {
+        ...selectedBooking,
+        post_treatment_notes: [newNote, ...(selectedBooking.post_treatment_notes || [])],
+        notes: selectedBooking.notes ? `${selectedBooking.notes}\n${formattedLine}` : formattedLine,
+      };
+
+      setSelectedBooking(updatedBooking);
+      setBookings((prev) => prev.map((b) => (b.id === updatedBooking.id ? updatedBooking : b)));
+      setNoteInput('');
+      alert('Post-treatment note saved to booking and CRM.');
+    } catch (err: any) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
   const handleCancelBooking = async (id: string) => {
     if (!confirm('Are you sure you want to cancel this appointment?')) return;
     const isPending = selectedBooking ? isPendingLinkBooking(selectedBooking) : false;
-    await fetch('/api/admin/bookings', {
+
+    const statusRes = await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: isPending ? 'delete_pending_link' : 'update_booking_status',
         id,
         status: 'cancelled',
+        send_email: !isPending,
         trigger_email: isPending ? undefined : 'cancellation',
       }),
     });
+
+    if (!isPending && selectedBooking?.client_email) {
+      await fetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'send_cancellation_email',
+          id,
+          email: selectedBooking.client_email,
+          name: selectedBooking.client_name,
+          treatmentTitle: selectedBooking.treatments?.title || selectedBooking.override_reason || 'Treatment',
+          appointmentTime: formatUKDateTime(selectedBooking.start_time),
+          send_email: true,
+        }),
+      });
+    }
+
+    if (!statusRes.ok) {
+      alert('Failed to cancel appointment.');
+      return;
+    }
+
+    alert(isPending ? 'Pending link deleted.' : 'Appointment cancelled and cancellation email triggered.');
     setSelectedBooking(null);
     setIsEditingBooking(false);
     loadData();
@@ -339,13 +462,28 @@ export default function AdminCalendarPage() {
     e.preventDefault();
     if (!selectedBooking || !editDate || !editTime) return;
 
+    const isBespoke = editTreatmentId === BESPOKE_OPTION;
     const startDateTime = new Date(`${editDate}T${editTime}:00Z`);
     const treatment = treatments.find(t => t.id === editTreatmentId);
-    const duration = treatment ? treatment.duration_minutes : 60;
+    const duration = isBespoke ? (Number(editBespokeDuration) || 60) : (treatment ? treatment.duration_minutes : 60);
     const endDateTime = new Date(startDateTime.getTime() + duration * 60000);
     const pendingLink = isPendingLinkBooking(selectedBooking);
 
-    const parsedOverride = editPriceOverride !== '' ? parseFloat(editPriceOverride) : null;
+    const bespokePriceNum = editBespokePrice !== '' ? parseFloat(editBespokePrice) : null;
+    const parsedOverride = isBespoke
+      ? (bespokePriceNum !== null && !isNaN(bespokePriceNum) ? bespokePriceNum : null)
+      : (editPriceOverride !== '' ? parseFloat(editPriceOverride) : null);
+
+    const computedReason = isBespoke
+      ? (editBespokeDetails.trim()
+          ? `Bespoke Package: ${editBespokeTitle.trim() || 'Custom Package'} (${duration} mins) — ${editBespokeDetails.trim()}`
+          : `Bespoke Package: ${editBespokeTitle.trim() || 'Custom Package'} (${duration} mins)`)
+      : (parsedOverride !== null && !isNaN(parsedOverride) ? editOverrideReason : null);
+
+    const updatedNotes = isBespoke && editBespokeDetails.trim()
+      ? (selectedBooking.notes ? `${selectedBooking.notes}\n[Bespoke Package] ${computedReason}` : `[Bespoke Package] ${computedReason}`)
+      : selectedBooking.notes;
+
     const computedPrice = parsedOverride !== null && !isNaN(parsedOverride)
       ? parsedOverride
       : (treatment ? Number(treatment.price_gbp) : (selectedBooking.price_override ?? 0));
@@ -354,23 +492,25 @@ export default function AdminCalendarPage() {
       ? {
           type: 'update_pending_link',
           id: selectedBooking.id,
-          treatment_id: editTreatmentId || null,
+          treatment_id: isBespoke ? null : (editTreatmentId || null),
           target_date: editDate,
           start_time: startDateTime.toISOString(),
           end_time: endDateTime.toISOString(),
           final_price: computedPrice,
           price_override: parsedOverride !== null && !isNaN(parsedOverride) ? parsedOverride : null,
-          override_reason: parsedOverride !== null && !isNaN(parsedOverride) ? editOverrideReason : null,
+          override_reason: computedReason,
+          notes: updatedNotes,
           send_email: false,
         }
       : {
           type: 'update_booking_full',
           id: selectedBooking.id,
-          treatment_id: editTreatmentId || null,
+          treatment_id: isBespoke ? null : (editTreatmentId || null),
           start_time: startDateTime.toISOString(),
           end_time: endDateTime.toISOString(),
           price_override: parsedOverride !== null && !isNaN(parsedOverride) ? parsedOverride : null,
-          override_reason: parsedOverride !== null && !isNaN(parsedOverride) ? editOverrideReason : null,
+          override_reason: computedReason,
+          notes: updatedNotes,
           send_email: sendEmailUpdate && Boolean(selectedBooking.client_email),
         };
 
@@ -430,10 +570,22 @@ export default function AdminCalendarPage() {
       finalOptIn = newMarketingOptIn;
     }
 
+    const isBespoke = selectedTreatmentId === BESPOKE_OPTION;
     const treatment = treatments.find(t => t.id === selectedTreatmentId);
-    const duration = treatment ? treatment.duration_minutes : 60;
+    const duration = isBespoke ? (Number(manualBespokeDuration) || 60) : (treatment ? treatment.duration_minutes : 60);
     const startDateTime = new Date(`${bookingDateStr}T${manualTime}:00Z`);
     const endDateTime = new Date(startDateTime.getTime() + duration * 60000);
+
+    const bespokePriceNum = manualBespokePrice !== '' ? parseFloat(manualBespokePrice) : null;
+    const bespokeSummary = isBespoke
+      ? (manualBespokeDetails.trim()
+          ? `Bespoke Package: ${manualBespokeTitle.trim() || 'Custom Package'} (${duration} mins) — ${manualBespokeDetails.trim()}`
+          : `Bespoke Package: ${manualBespokeTitle.trim() || 'Custom Package'} (${duration} mins)`)
+      : '';
+
+    const combinedNotes = isBespoke
+      ? (bookingNotes.trim() ? `${bespokeSummary}\n${bookingNotes.trim()}` : bespokeSummary)
+      : bookingNotes;
 
     setIsSubmittingBooking(true);
     try {
@@ -441,13 +593,15 @@ export default function AdminCalendarPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          treatmentId: selectedTreatmentId || null,
+          treatmentId: isBespoke ? null : (selectedTreatmentId || null),
           clientName: finalName,
           clientEmail: finalEmail,
           clientPhone: finalPhone,
           startTime: startDateTime.toISOString(),
           endTime: endDateTime.toISOString(),
-          notes: bookingNotes,
+          notes: combinedNotes,
+          priceOverride: isBespoke && bespokePriceNum !== null && !isNaN(bespokePriceNum) ? bespokePriceNum : undefined,
+          overrideReason: isBespoke ? bespokeSummary : undefined,
           marketingOptIn: finalOptIn,
           isAdminBypass: true,
         }),
@@ -459,6 +613,9 @@ export default function AdminCalendarPage() {
       alert('Manual booking successfully created!');
       setIsBookingModalOpen(false);
       setBookingNotes('');
+      setManualBespokeTitle('');
+      setManualBespokePrice('');
+      setManualBespokeDetails('');
       setNewName('');
       setNewEmail('');
       setNewPhone('');
@@ -584,7 +741,7 @@ export default function AdminCalendarPage() {
                                 <span className="font-semibold text-stone-900">{formatUTCTime(b.start_time)}</span>
                                 <span className="mx-2 text-stone-300">|</span>
                                 <span className="font-medium text-stone-800">{b.client_name}</span>
-                                <span className="text-stone-500 ml-2">({b.treatments?.title || 'Custom Appointment'})</span>
+                                <span className="text-stone-500 ml-2">({b.override_reason || b.treatments?.title || 'Custom Appointment'})</span>
                               </div>
                             </div>
                             <span className={`text-[10px] px-2 py-0.5 uppercase rounded-full font-bold ${isPendingLink ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}`}>
@@ -667,7 +824,7 @@ export default function AdminCalendarPage() {
                                   <span className="font-semibold text-stone-900">{formatUTCTime(b.start_time)}</span>
                                   <span className="mx-2 text-stone-300">|</span>
                                   <span className="font-medium text-stone-800">{b.client_name}</span>
-                                  <span className="text-stone-500 ml-2">({b.treatments?.title || 'Custom Appointment'})</span>
+                                  <span className="text-stone-500 ml-2">({b.override_reason || b.treatments?.title || 'Custom Appointment'})</span>
                                 </div>
                               </div>
                               <span className={`text-[10px] px-2 py-0.5 uppercase rounded-full font-bold ${isPendingLink ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}`}>
@@ -748,7 +905,7 @@ export default function AdminCalendarPage() {
                                 {isPendingLink ? 'Pending Link' : 'Confirmed'}
                               </span>
                             </div>
-                            <p className="text-xs text-[#693F00] font-medium">{b.treatments?.title || 'Custom Appointment'} ({b.treatments?.duration_minutes || 60} mins)</p>
+                            <p className="text-xs text-[#693F00] font-medium">{b.override_reason || b.treatments?.title || 'Custom Appointment'} ({b.treatments?.duration_minutes || 60} mins)</p>
                             <p className="text-xs text-[#6B7280]">Time: {formatUTCTime(b.start_time)}</p>
                           </div>
                         </div>
@@ -779,14 +936,81 @@ export default function AdminCalendarPage() {
                 <form onSubmit={handleSaveEditedBooking} className="space-y-3 text-xs pt-2">
                   <h4 className="font-semibold uppercase tracking-wider text-[#693F00]">Edit Appointment</h4>
                   <div>
-                    <label className="block uppercase mb-1">Treatment</label>
+                    <label className="block uppercase mb-1">Treatment or Package</label>
                     <select value={editTreatmentId} onChange={(e) => setEditTreatmentId(e.target.value)} className="w-full p-2.5 border rounded-xl bg-white">
                       <option value="">-- No Specific Treatment --</option>
                       {treatments.map(t => (
                         <option key={t.id} value={t.id}>{t.title} (£{t.price_gbp})</option>
                       ))}
+                      <option value={BESPOKE_OPTION}>Bespoke Package (Custom)</option>
                     </select>
                   </div>
+
+                  {editTreatmentId === BESPOKE_OPTION ? (
+                    <div className="p-3.5 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-2.5">
+                      <div>
+                        <label className="block uppercase mb-1">Bespoke Package Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={editBespokeTitle}
+                          onChange={(e) => setEditBespokeTitle(e.target.value)}
+                          placeholder="e.g. Full Body + Hot Stones Bespoke"
+                          className="w-full p-2.5 bg-white border rounded-xl"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block uppercase mb-1">Duration (mins)</label>
+                          <input
+                            type="number"
+                            min={15}
+                            step={15}
+                            required
+                            value={editBespokeDuration}
+                            onChange={(e) => setEditBespokeDuration(Number(e.target.value) || 60)}
+                            className="w-full p-2.5 bg-white border rounded-xl"
+                          />
+                        </div>
+                        <div>
+                          <label className="block uppercase mb-1">Bespoke Price (£)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            required
+                            value={editBespokePrice}
+                            onChange={(e) => setEditBespokePrice(e.target.value)}
+                            className="w-full p-2.5 bg-white border rounded-xl"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block uppercase mb-1">Bespoke Package Details</label>
+                        <input
+                          type="text"
+                          value={editBespokeDetails}
+                          onChange={(e) => setEditBespokeDetails(e.target.value)}
+                          placeholder="Type what is included in the bespoke package..."
+                          className="w-full p-2.5 bg-white border rounded-xl"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block uppercase mb-1">Price Override (£)</label>
+                        <input type="number" step="0.01" value={editPriceOverride} onChange={(e) => setEditPriceOverride(e.target.value)} placeholder="Leave blank for standard price" className="w-full p-2.5 border rounded-xl" />
+                      </div>
+                      {editPriceOverride && (
+                        <div>
+                          <label className="block uppercase mb-1">Override Reason</label>
+                          <input type="text" value={editOverrideReason} onChange={(e) => setEditOverrideReason(e.target.value)} placeholder="e.g. Family discount, VIP" className="w-full p-2.5 border rounded-xl" required />
+                        </div>
+                      )}
+                    </>
+                  )}
+
                   <div>
                     <label className="block uppercase mb-1">Date</label>
                     <input type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className="w-full p-2.5 border rounded-xl" required />
@@ -795,16 +1019,6 @@ export default function AdminCalendarPage() {
                     <label className="block uppercase mb-1">Time</label>
                     <input type="time" value={editTime} onChange={(e) => setEditTime(e.target.value)} className="w-full p-2.5 border rounded-xl" required />
                   </div>
-                  <div>
-                    <label className="block uppercase mb-1">Price Override (£)</label>
-                    <input type="number" step="0.01" value={editPriceOverride} onChange={(e) => setEditPriceOverride(e.target.value)} placeholder="Leave blank for standard price" className="w-full p-2.5 border rounded-xl" />
-                  </div>
-                  {editPriceOverride && (
-                    <div>
-                      <label className="block uppercase mb-1">Override Reason</label>
-                      <input type="text" value={editOverrideReason} onChange={(e) => setEditOverrideReason(e.target.value)} placeholder="e.g. Family discount, VIP" className="w-full p-2.5 border rounded-xl" required />
-                    </div>
-                  )}
 
                   {!isPendingLinkBooking(selectedBooking) && selectedBooking.client_email && (
                     <div className="flex items-center space-x-2 py-2 bg-[#FAF9F6] p-3 rounded-xl border border-[#E5E7EB]">
@@ -831,7 +1045,7 @@ export default function AdminCalendarPage() {
                   <div className="text-xs space-y-1.5 text-[#6B7280]">
                     <p><strong>Email:</strong> {selectedBooking.client_email || 'Pending client booking'}</p>
                     <p><strong>Phone:</strong> {selectedBooking.client_phone || 'Pending client booking'}</p>
-                    <p><strong>Treatment:</strong> {selectedBooking.treatments?.title || 'Custom Appointment'} (£{selectedBooking.price_override ?? selectedBooking.treatments?.price_gbp ?? 0})</p>
+                    <p><strong>Treatment:</strong> {selectedBooking.override_reason || selectedBooking.treatments?.title || 'Custom Appointment'} (£{selectedBooking.price_override ?? selectedBooking.treatments?.price_gbp ?? 0})</p>
                     {selectedBooking.price_override !== undefined && selectedBooking.price_override !== null && (
                       <p className="text-emerald-700 italic">Price overridden (Reason: {selectedBooking.override_reason})</p>
                     )}
@@ -839,7 +1053,42 @@ export default function AdminCalendarPage() {
                     <p className="font-semibold text-[#2C332B]">
                       Marketing Opt-In: <span className={selectedBooking.marketing_opt_in ? 'text-emerald-700 font-bold' : 'text-gray-500 font-normal'}>{selectedBooking.marketing_opt_in ? 'Yes (Opted In)' : 'No Consent'}</span>
                     </p>
-                    {selectedBooking.notes && <p className="italic bg-[#FAF9F6] p-2.5 rounded-xl mt-2">Note: {selectedBooking.notes}</p>}
+                    {selectedBooking.notes && <p className="italic bg-[#FAF9F6] p-2.5 rounded-xl mt-2 whitespace-pre-line">Note: {selectedBooking.notes}</p>}
+                  </div>
+
+                  {/* Timestamped Post-Treatment Notes */}
+                  <div className="pt-4 border-t space-y-3 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
+                      <FileText className="w-3.5 h-3.5" />
+                      Post-Treatment Notes (Saves to Treatment & CRM)
+                    </span>
+                    <form onSubmit={handleAddPostTreatmentNote} className="space-y-2">
+                      <textarea
+                        rows={2}
+                        value={noteInput}
+                        onChange={(e) => setNoteInput(e.target.value)}
+                        placeholder="Add post-treatment notes (stamped with UK date & time)..."
+                        className="w-full p-2.5 bg-[#FAF9F6] border rounded-xl text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingNote || !noteInput.trim()}
+                        className="px-4 py-2 bg-[#2C332B] text-white text-[10px] font-semibold uppercase tracking-wider rounded-xl hover:bg-black disabled:opacity-40 transition cursor-pointer"
+                      >
+                        {savingNote ? 'Saving Note...' : 'Save Post-Treatment Note'}
+                      </button>
+                    </form>
+
+                    {parseNotesFromBooking(selectedBooking).length > 0 && (
+                      <div className="space-y-2">
+                        {parseNotesFromBooking(selectedBooking).map((entry) => (
+                          <div key={entry.id} className="p-3 bg-[#FAF9F6] border rounded-xl space-y-1">
+                            <span className="block text-[10px] font-semibold text-[#693F00]">{entry.uk_timestamp}</span>
+                            <p className="text-[#2C332B] whitespace-pre-line">{entry.note}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-4 border-t space-y-3">
@@ -930,7 +1179,7 @@ export default function AdminCalendarPage() {
 
               <form onSubmit={handleManualBookingSubmit} className="space-y-4 text-sm">
                 <div>
-                  <label className="block font-medium text-gray-700 mb-1">Select Treatment (Optional)</label>
+                  <label className="block font-medium text-gray-700 mb-1">Select Treatment or Package (Optional)</label>
                   <select
                     value={selectedTreatmentId}
                     onChange={(e) => setSelectedTreatmentId(e.target.value)}
@@ -940,8 +1189,62 @@ export default function AdminCalendarPage() {
                     {treatments.map((t) => (
                       <option key={t.id} value={t.id}>{t.title} ({t.duration_minutes} mins - £{t.price_gbp})</option>
                     ))}
+                    <option value={BESPOKE_OPTION}>Bespoke Package (Custom)</option>
                   </select>
                 </div>
+
+                {selectedTreatmentId === BESPOKE_OPTION && (
+                  <div className="p-3.5 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Bespoke Package Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={manualBespokeTitle}
+                        onChange={(e) => setManualBespokeTitle(e.target.value)}
+                        placeholder="e.g. Back, Neck & Shoulders + Aromatherapy"
+                        className="w-full border p-2.5 rounded-xl bg-white"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block font-semibold text-gray-700 mb-1">Duration (mins)</label>
+                        <input
+                          type="number"
+                          min={15}
+                          step={15}
+                          required
+                          value={manualBespokeDuration}
+                          onChange={(e) => setManualBespokeDuration(Number(e.target.value) || 60)}
+                          className="w-full border p-2.5 rounded-xl bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-gray-700 mb-1">Price (£)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          required
+                          value={manualBespokePrice}
+                          onChange={(e) => setManualBespokePrice(e.target.value)}
+                          placeholder="e.g. 95"
+                          className="w-full border p-2.5 rounded-xl bg-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-gray-700 mb-1">Bespoke Package Details</label>
+                      <input
+                        type="text"
+                        value={manualBespokeDetails}
+                        onChange={(e) => setManualBespokeDetails(e.target.value)}
+                        placeholder="Type what is included..."
+                        className="w-full border p-2.5 rounded-xl bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
