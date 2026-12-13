@@ -418,7 +418,40 @@ export default function HomePage() {
         </section>
       )}
 
-      <footer className="py-6 px-6 border-t border-[#E5E7EB] text-center text-xs text-gray-500 lowercase">
+      <section className="px-6 max-w-4xl mx-auto border-t border-[#E5E7EB] pt-8">
+        <div className="bg-white p-6 sm:p-8 rounded-2xl border border-[#E5E7EB] shadow-sm space-y-3 lowercase">
+          <h2 className="font-serif text-xl sm:text-2xl text-gray-900">
+            refer a friend – terms &amp; conditions
+          </h2>
+          <div className="space-y-2.5 text-xs sm:text-sm text-gray-600 leading-relaxed">
+            <p>
+              <strong className="text-gray-900 font-semibold">eligibility:</strong> the referred friend must be a new client making their very first booking with calm drift sanctuary. the referring client must be an existing client who has previously attended at least one paid appointment with us.
+            </p>
+            <p>
+              <strong className="text-gray-900 font-semibold">how to claim:</strong> the new client must provide the referring client&apos;s full name at the time of booking. referrals cannot be added or claimed retrospectively once a booking has been made or attended.
+            </p>
+            <p>
+              <strong className="text-gray-900 font-semibold">the reward:</strong> once the referred friend has attended and paid for their first appointment, the referring client will receive 1 bonus loyalty stamp/point on their loyalty card.
+            </p>
+            <p>
+              <strong className="text-gray-900 font-semibold">reward limit:</strong> each existing client can earn a maximum of 3 referral loyalty points in total.
+            </p>
+            <p>
+              <strong className="text-gray-900 font-semibold">general:</strong> self-referrals are not permitted. loyalty rewards hold no cash value and cannot be exchanged for cash. calm drift sanctuary reserves the right to amend or withdraw this offer at any time. 🤎
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <footer className="py-6 px-6 border-t border-[#E5E7EB] text-center text-xs text-gray-500 lowercase space-y-2">
+        <div className="flex items-center justify-center gap-4">
+          <Link
+            href="/privacy-policy"
+            className="text-[#693F00] hover:text-[#523100] underline underline-offset-4 transition font-medium"
+          >
+            privacy policy
+          </Link>
+        </div>
         <p>© {new Date().getFullYear()} calm drift sanctuary. all rights reserved.</p>
       </footer>
 
