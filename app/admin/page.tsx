@@ -2,9 +2,18 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, X } from 'lucide-react';
+import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, X, Package, FileText } from 'lucide-react';
 import { formatUKDateTime } from '@/lib/formatDate';
 import LinkGenerator from './components/LinkGenerator';
+
+interface PostTreatmentNote {
+  id: string;
+  booking_id?: string;
+  treatment_title?: string;
+  note: string;
+  recorded_at?: string;
+  uk_timestamp: string;
+}
 
 interface Booking {
   id: string;
@@ -15,10 +24,13 @@ interface Booking {
   end_time: string;
   notes: string;
   status: string;
+  treatment_id?: string;
   marketing_opt_in?: boolean;
   marketing_opt_in_at?: string;
   price_override?: number;
   override_reason?: string;
+  post_treatment_notes?: PostTreatmentNote[];
+  latest_treatment_note?: string;
   treatments?: {
     id: string;
     title: string;
@@ -50,6 +62,8 @@ interface Review {
   id: string;
   client_name: string;
   client_email?: string;
+  reviewer_email?: string;
+  booking_id?: string | null;
   rating: number;
   comment: string;
   is_visible: boolean;
@@ -171,9 +185,36 @@ function formatUKTime(dateInput: string): string {
   });
 }
 
+function parseNotesFromBooking(booking: Booking): PostTreatmentNote[] {
+  if (Array.isArray(booking.post_treatment_notes) && booking.post_treatment_notes.length > 0) {
+    return booking.post_treatment_notes;
+  }
+  if (!booking.notes) return [];
+  const lines = booking.notes.split('\n').filter((line) => line.includes('[Post-Treatment') || line.includes('[CRM Treatment Note'));
+  return lines.map((line, index) => {
+    const match = line.match(/^\[(?:Post-Treatment|CRM Treatment Note)\s*·\s*([^\]]+)\]\s*(.*)$/);
+    return {
+      id: `parsed-${booking.id}-${index}`,
+      booking_id: booking.id,
+      uk_timestamp: match?.[1]?.trim() || 'Recorded',
+      note: match?.[2]?.trim() || line,
+    };
+  });
+}
+
 export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState<'overview' | 'crm' | 'cms' | 'links' | 'popup' | 'gallery' | 'social' | 'content' | 'templates' | 'forms' | 'reviews' | 'reports'>('overview');
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
+
+  const [postTreatmentNoteInput, setPostTreatmentNoteInput] = useState('');
+  const [savingPostNote, setSavingPostNote] = useState(false);
+
+  const [isBespokeMode, setIsBespokeMode] = useState(false);
+  const [bespokeTitle, setBespokeTitle] = useState('');
+  const [bespokeDuration, setBespokeDuration] = useState<number>(60);
+  const [bespokePrice, setBespokePrice] = useState<string>('');
+  const [bespokeNotes, setBespokeNotes] = useState('');
+  const [savingBespoke, setSavingBespoke] = useState(false);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [treatments, setTreatments] = useState<Treatment[]>([]);
@@ -233,6 +274,124 @@ export default function AdminDashboard() {
   const [templateContent, setTemplateContent] = useState(DEFAULT_TEMPLATES.confirmation_email.content);
   const [templateButtonText, setTemplateButtonText] = useState(DEFAULT_TEMPLATES.confirmation_email.button_text);
   const [templateButtonUrl, setTemplateButtonUrl] = useState('');
+
+  const openBookingModal = (booking: Booking) => {
+    setSelectedBooking(booking);
+    setPostTreatmentNoteInput('');
+    const currentPrice = booking.price_override !== null && booking.price_override !== undefined
+      ? String(booking.price_override)
+      : String(booking.treatments?.price_gbp ?? '');
+    const currentDuration = booking.treatments?.duration_minutes || 60;
+    setIsBespokeMode(false);
+    setBespokeTitle(booking.treatments?.title ? `${booking.treatments.title} (Bespoke)` : 'Bespoke Package');
+    setBespokeDuration(currentDuration);
+    setBespokePrice(currentPrice);
+    setBespokeNotes(booking.override_reason || '');
+  };
+
+  const handleAddPostTreatmentNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBooking || !postTreatmentNoteInput.trim()) return;
+
+    setSavingPostNote(true);
+    try {
+      const res = await fetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'add_post_treatment_note',
+          id: selectedBooking.id,
+          note: postTreatmentNoteInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save post-treatment note');
+
+      const newNote: PostTreatmentNote = data.note || {
+        id: `note-${Date.now()}`,
+        booking_id: selectedBooking.id,
+        treatment_title: selectedBooking.treatments?.title || 'Treatment',
+        note: postTreatmentNoteInput.trim(),
+        uk_timestamp: formatUKDateTime(new Date().toISOString()),
+      };
+
+      const formattedLine = `[Post-Treatment · ${newNote.uk_timestamp} · ${newNote.treatment_title || 'Treatment'}] ${newNote.note}`;
+      const updatedNotesText = selectedBooking.notes ? `${selectedBooking.notes}\n${formattedLine}` : formattedLine;
+      const updatedList = [newNote, ...(selectedBooking.post_treatment_notes || [])];
+
+      setSelectedBooking({
+        ...selectedBooking,
+        post_treatment_notes: updatedList,
+        latest_treatment_note: formattedLine,
+        notes: updatedNotesText,
+      });
+      setPostTreatmentNoteInput('');
+      loadData();
+      alert('Post-treatment note saved to treatment and CRM record.');
+    } catch (err: any) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setSavingPostNote(false);
+    }
+  };
+
+  const handleSaveBespokePackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBooking) return;
+
+    const numericPrice = Number(bespokePrice);
+    if (!bespokeTitle.trim() || Number.isNaN(numericPrice)) {
+      alert('Please enter a bespoke package name and valid price.');
+      return;
+    }
+
+    setSavingBespoke(true);
+    try {
+      const startMs = new Date(selectedBooking.start_time).getTime();
+      const computedEndTime = Number.isNaN(startMs)
+        ? selectedBooking.end_time
+        : new Date(startMs + (Number(bespokeDuration) || 60) * 60000).toISOString();
+
+      const reasonLabel = bespokeNotes.trim()
+        ? `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins) — ${bespokeNotes.trim()}`
+        : `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins)`;
+
+      const updatedNotes = bespokeNotes.trim()
+        ? (selectedBooking.notes ? `${selectedBooking.notes}\n[Bespoke Package] ${reasonLabel}` : `[Bespoke Package] ${reasonLabel}`)
+        : selectedBooking.notes;
+
+      const res = await fetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'update_booking_full',
+          id: selectedBooking.id,
+          end_time: computedEndTime,
+          price_override: numericPrice,
+          override_reason: reasonLabel,
+          notes: updatedNotes,
+          send_email: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save bespoke package');
+
+      setSelectedBooking({
+        ...selectedBooking,
+        end_time: computedEndTime,
+        price_override: numericPrice,
+        override_reason: reasonLabel,
+        notes: updatedNotes,
+      });
+      setIsBespokeMode(false);
+      loadData();
+      alert('Bespoke package saved on appointment.');
+    } catch (err: any) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setSavingBespoke(false);
+    }
+  };
 
   const loadData = () => {
     setLoading(true);
@@ -424,10 +583,17 @@ export default function AdminDashboard() {
         marketingOptInAt: booking.marketing_opt_in_at,
         bookings: [],
         consultations: [],
+        treatmentNotes: [] as PostTreatmentNote[],
         totalSpend: 0,
       };
     }
     acc[uniqueKey].bookings.push(booking);
+    const bookingNotes = parseNotesFromBooking(booking);
+    for (const n of bookingNotes) {
+      if (!acc[uniqueKey].treatmentNotes.some((existing) => existing.id === n.id || (existing.note === n.note && existing.uk_timestamp === n.uk_timestamp))) {
+        acc[uniqueKey].treatmentNotes.push(n);
+      }
+    }
     if (booking.status !== 'cancelled') {
       const effectivePrice = booking.price_override !== null && booking.price_override !== undefined 
         ? Number(booking.price_override) 
@@ -442,7 +608,7 @@ export default function AdminDashboard() {
       acc[uniqueKey].consultations.push(...booking.consultations);
     }
     return acc;
-  }, {} as Record<string, { key: string; name: string; email: string; phone: string; marketingOptIn: boolean; marketingOptInAt?: string; bookings: Booking[]; consultations: any[]; totalSpend: number }>);
+  }, {} as Record<string, { key: string; name: string; email: string; phone: string; marketingOptIn: boolean; marketingOptInAt?: string; bookings: Booking[]; consultations: any[]; treatmentNotes: PostTreatmentNote[]; totalSpend: number }>);
 
   const clientsList = Object.values(clientsMap);
   const selectedClient = selectedClientKey ? clientsMap[selectedClientKey] : null;
@@ -892,7 +1058,7 @@ export default function AdminDashboard() {
               </select>
             </div>
 
-           {/* Desktop Pill Navigation */}
+            {/* Desktop Pill Navigation */}
             <div className="hidden md:flex flex-wrap bg-white p-1 rounded-full border border-[#E5E7EB] shadow-sm items-center gap-1">
               <Link href="/admin/calendar" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
                 Calendar ↗️
@@ -958,7 +1124,7 @@ export default function AdminDashboard() {
                 <CalendarIcon className="w-4 h-4 text-[#693F00]" />
                 <div>
                   <h2 className="font-serif text-2xl text-[#2C332B]">Next 7 Days</h2>
-                  <p className="text-xs text-[#6B7280]">Click any appointment to view full details</p>
+                  <p className="text-xs text-[#6B7280]">Click any appointment to view details, bespoke packages, or post-treatment notes</p>
                 </div>
               </div>
               <Link href="/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:underline">
@@ -994,7 +1160,7 @@ export default function AdminDashboard() {
                             <button
                               key={b.id}
                               type="button"
-                              onClick={() => setSelectedBooking(b)}
+                              onClick={() => openBookingModal(b)}
                               className="w-full text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-[#FAF9F6] border border-[#E5E7EB] hover:border-[#693F00] cursor-pointer transition text-xs"
                             >
                               <div className="flex flex-wrap items-center gap-3">
@@ -1130,6 +1296,25 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="pt-4 border-t space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Post-Treatment Notes History ({selectedClient.treatmentNotes.length})</h4>
+                  {selectedClient.treatmentNotes.length > 0 ? (
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {selectedClient.treatmentNotes.map((item) => (
+                        <div key={item.id} className="p-3 bg-[#FAF9F6] border rounded-xl text-xs space-y-1">
+                          <div className="flex justify-between items-center text-[10px] font-semibold text-[#693F00]">
+                            <span>{item.uk_timestamp}</span>
+                            {item.treatment_title && <span>{item.treatment_title}</span>}
+                          </div>
+                          <p className="text-[#2C332B] whitespace-pre-line">{item.note}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6B7280] italic">No timestamped post-treatment notes logged yet.</p>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t space-y-3">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Consultation Forms</h4>
                   {selectedClient.consultations.length > 0 ? (
                     <div className="p-4 bg-[#FAF9F6] border rounded-xl space-y-2 text-xs">
@@ -1256,47 +1441,60 @@ export default function AdminDashboard() {
           <div className="max-w-4xl bg-white p-6 sm:p-8 rounded-2xl border space-y-6">
             <div>
               <h2 className="font-serif text-2xl text-[#2C332B]">Client Reviews Moderation</h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">Toggle reviews on or off to control what is displayed live on your homepage feed.</p>
+              <p className="text-xs text-[#6B7280] mt-0.5">Back-end reviewer details are visible here for your records; toggle reviews to control public homepage display.</p>
             </div>
 
             <div className="space-y-3">
               {reviews.length === 0 ? (
                 <p className="text-xs text-gray-400 italic py-6">No client reviews submitted yet.</p>
               ) : (
-                reviews.map((review) => (
-                  <div key={review.id} className="p-4 bg-[#FAF9F6] border rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-sm text-[#2C332B]">{review.client_name}</span>
-                        <span className="text-xs text-amber-600 font-semibold">★ {review.rating}/5</span>
+                reviews.map((review) => {
+                  const identifiedEmail = review.reviewer_email || review.client_email || '';
+                  return (
+                    <div key={review.id} className="p-4 bg-[#FAF9F6] border rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-sm text-[#2C332B]">{review.client_name}</span>
+                          <span className="text-xs text-amber-600 font-semibold">★ {review.rating}/5</span>
+                          {identifiedEmail && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#4B5563]">
+                              {identifiedEmail}
+                            </span>
+                          )}
+                          {review.booking_id && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[#693F00] font-mono">
+                              Booking #{String(review.booking_id).slice(0, 8)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-600 italic">"{review.comment}"</p>
                       </div>
-                      <p className="text-xs text-gray-600 italic">"{review.comment}"</p>
-                    </div>
 
-                    <button
-                      onClick={async () => {
-                        const newStatus = !review.is_visible;
-                        const res = await fetch('/api/admin/reviews', {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ id: review.id, is_visible: newStatus }),
-                        });
-                        if (res.ok) {
-                          setReviews(reviews.map(r => r.id === review.id ? { ...r, is_visible: newStatus } : r));
-                        } else {
-                          alert('Failed to update review visibility');
-                        }
-                      }}
-                      className={`px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider transition ${
-                        review.is_visible 
-                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' 
-                          : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
-                      }`}
-                    >
-                      {review.is_visible ? 'Visible on Site' : 'Hidden'}
-                    </button>
-                  </div>
-                ))
+                      <button
+                        onClick={async () => {
+                          const newStatus = !review.is_visible;
+                          const res = await fetch('/api/admin/reviews', {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ id: review.id, is_visible: newStatus }),
+                          });
+                          if (res.ok) {
+                            setReviews(reviews.map(r => r.id === review.id ? { ...r, is_visible: newStatus } : r));
+                          } else {
+                            alert('Failed to update review visibility');
+                          }
+                        }}
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider transition ${
+                          review.is_visible 
+                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' 
+                            : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                        }`}
+                      >
+                        {review.is_visible ? 'Visible on Site' : 'Hidden'}
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -1686,8 +1884,8 @@ export default function AdminDashboard() {
                 </div>
                 {selectedBooking.override_reason && (
                   <div className="flex justify-between py-1 border-b border-[#F9FAFB]">
-                    <span className="text-[#6B7280]">Override Reason:</span>
-                    <span className="font-medium text-[#2C332B]">{selectedBooking.override_reason}</span>
+                    <span className="text-[#6B7280]">Package / Override:</span>
+                    <span className="font-medium text-[#2C332B] text-right max-w-[65%]">{selectedBooking.override_reason}</span>
                   </div>
                 )}
                 <div className="flex justify-between py-1 border-b border-[#F9FAFB]">
@@ -1704,6 +1902,118 @@ export default function AdminDashboard() {
                     {selectedBooking.notes || 'None'}
                   </div>
                 </div>
+              </div>
+
+              {/* Bespoke Package Builder (works on any standard appointment) */}
+              <div className="pt-2 border-t border-[#F3F4F6] space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
+                    <Package className="w-3.5 h-3.5" />
+                    Bespoke Package
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsBespokeMode(!isBespokeMode)}
+                    className="text-xs font-semibold text-[#693F00] underline hover:text-black cursor-pointer"
+                  >
+                    {isBespokeMode ? 'Cancel Bespoke Edit' : 'Create / Edit Bespoke Package'}
+                  </button>
+                </div>
+
+                {isBespokeMode && (
+                  <form onSubmit={handleSaveBespokePackage} className="p-4 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-3">
+                    <div>
+                      <label className="block text-[11px] uppercase font-semibold mb-1">Bespoke Package Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={bespokeTitle}
+                        onChange={(e) => setBespokeTitle(e.target.value)}
+                        placeholder="e.g. Back, Neck & Shoulders + Hot Stones Bespoke"
+                        className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] uppercase font-semibold mb-1">Duration (mins)</label>
+                        <input
+                          type="number"
+                          min={15}
+                          step={15}
+                          required
+                          value={bespokeDuration}
+                          onChange={(e) => setBespokeDuration(Number(e.target.value) || 60)}
+                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] uppercase font-semibold mb-1">Package Price (£)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          required
+                          value={bespokePrice}
+                          onChange={(e) => setBespokePrice(e.target.value)}
+                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] uppercase font-semibold mb-1">Included Treatments / Package Notes</label>
+                      <input
+                        type="text"
+                        value={bespokeNotes}
+                        onChange={(e) => setBespokeNotes(e.target.value)}
+                        placeholder="e.g. 45m deep tissue + 30m scalp ritual"
+                        className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingBespoke}
+                      className="w-full py-2.5 bg-[#693F00] text-white text-xs font-semibold uppercase tracking-wider rounded-full hover:bg-[#523100] transition cursor-pointer"
+                    >
+                      {savingBespoke ? 'Saving Package...' : 'Save Bespoke Package'}
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* Timestamped Post-Treatment Notes (saves to booking & CRM) */}
+              <div className="pt-2 border-t border-[#F3F4F6] space-y-3 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6B7280]">
+                  <FileText className="w-3.5 h-3.5 text-[#693F00]" />
+                  Post-Treatment Notes (Saves to Treatment & CRM)
+                </span>
+
+                <form onSubmit={handleAddPostTreatmentNote} className="space-y-2">
+                  <textarea
+                    rows={2}
+                    value={postTreatmentNoteInput}
+                    onChange={(e) => setPostTreatmentNoteInput(e.target.value)}
+                    placeholder="Add post-treatment notes (automatically stamped with UK date & time)..."
+                    className="w-full p-3 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl text-xs focus:outline-none focus:border-[#693F00]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingPostNote || !postTreatmentNoteInput.trim()}
+                    className="px-4 py-2 bg-[#2C332B] text-white text-[11px] font-semibold uppercase tracking-wider rounded-xl hover:bg-black disabled:opacity-40 transition cursor-pointer"
+                  >
+                    {savingPostNote ? 'Saving Note...' : 'Save Post-Treatment Note'}
+                  </button>
+                </form>
+
+                {parseNotesFromBooking(selectedBooking).length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {parseNotesFromBooking(selectedBooking).map((entry) => (
+                      <div key={entry.id} className="p-3 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-1">
+                        <span className="block text-[10px] font-semibold text-[#693F00]">{entry.uk_timestamp}</span>
+                        <p className="text-[#2C332B] whitespace-pre-line">{entry.note}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="pt-2 border-t border-[#F3F4F6] space-y-2 text-xs">
