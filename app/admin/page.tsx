@@ -142,7 +142,7 @@ const DEFAULT_TEMPLATES: Record<string, { subject: string; content: string; butt
   },
   cancellation_email: {
     subject: 'Appointment Cancelled - Calm Drift Sanctuary',
-    content: 'Dear [Client Name],\n\nWe are writing to confirm that your appointment has been cancelled.',
+    content: 'Dear [Client Name],\n\nWe are writing to confirm that your appointment for [Treatment Title] on [Date & Time] has been cancelled.',
     button_text: 'Book New Session'
   },
   consultation_email: {
@@ -202,6 +202,23 @@ function parseNotesFromBooking(booking: Booking): PostTreatmentNote[] {
   });
 }
 
+async function triggerCancellationEmail(booking: Booking) {
+  const res = await fetch('/api/admin/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'send_cancellation_email',
+      id: booking.id,
+      email: booking.client_email,
+      name: booking.client_name,
+      treatmentTitle: booking.treatments?.title || booking.override_reason || 'Treatment',
+      appointmentTime: formatUKDateTime(booking.start_time),
+      send_email: true,
+    }),
+  });
+  return res;
+}
+
 export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState<'overview' | 'crm' | 'cms' | 'links' | 'popup' | 'gallery' | 'social' | 'content' | 'templates' | 'forms' | 'reviews' | 'reports'>('overview');
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
@@ -209,12 +226,14 @@ export default function AdminDashboard() {
   const [postTreatmentNoteInput, setPostTreatmentNoteInput] = useState('');
   const [savingPostNote, setSavingPostNote] = useState(false);
 
-  const [isBespokeMode, setIsBespokeMode] = useState(false);
+  // Dropdown selection: either a treatment ID or '__bespoke__'
+  const [selectedPackageOption, setSelectedPackageOption] = useState<string>('');
   const [bespokeTitle, setBespokeTitle] = useState('');
   const [bespokeDuration, setBespokeDuration] = useState<number>(60);
   const [bespokePrice, setBespokePrice] = useState<string>('');
   const [bespokeNotes, setBespokeNotes] = useState('');
   const [savingBespoke, setSavingBespoke] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [treatments, setTreatments] = useState<Treatment[]>([]);
@@ -278,15 +297,74 @@ export default function AdminDashboard() {
   const openBookingModal = (booking: Booking) => {
     setSelectedBooking(booking);
     setPostTreatmentNoteInput('');
+
+    const hasExistingBespoke = Boolean(booking.override_reason && booking.override_reason.toLowerCase().includes('bespoke'));
+    const initialOption = hasExistingBespoke
+      ? '__bespoke__'
+      : (booking.treatment_id || booking.treatments?.id || '');
+
+    setSelectedPackageOption(initialOption);
+
     const currentPrice = booking.price_override !== null && booking.price_override !== undefined
       ? String(booking.price_override)
       : String(booking.treatments?.price_gbp ?? '');
     const currentDuration = booking.treatments?.duration_minutes || 60;
-    setIsBespokeMode(false);
-    setBespokeTitle(booking.treatments?.title ? `${booking.treatments.title} (Bespoke)` : 'Bespoke Package');
+
+    setBespokeTitle(hasExistingBespoke ? (booking.override_reason || 'Bespoke Package') : '');
     setBespokeDuration(currentDuration);
     setBespokePrice(currentPrice);
-    setBespokeNotes(booking.override_reason || '');
+    setBespokeNotes('');
+  };
+
+  const handlePackageDropdownChange = (value: string) => {
+    setSelectedPackageOption(value);
+    if (value === '__bespoke__') {
+      if (!bespokeTitle.trim()) {
+        setBespokeTitle(selectedBooking?.treatments?.title ? `${selectedBooking.treatments.title} Bespoke` : 'Bespoke Package');
+      }
+      if (!bespokePrice.trim()) {
+        const fallbackPrice = selectedBooking?.price_override !== null && selectedBooking?.price_override !== undefined
+          ? String(selectedBooking.price_override)
+          : String(selectedBooking?.treatments?.price_gbp ?? '');
+        setBespokePrice(fallbackPrice);
+      }
+    }
+  };
+
+  const handleUpdateBookingStatus = async (newStatus: string) => {
+    if (!selectedBooking) return;
+    setUpdatingStatus(true);
+    try {
+      const shouldSendEmail = newStatus === 'cancelled';
+      const res = await fetch('/api/admin/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'update_booking_status',
+          id: selectedBooking.id,
+          status: newStatus,
+          send_email: shouldSendEmail,
+          email: selectedBooking.client_email,
+          name: selectedBooking.client_name,
+          treatmentTitle: selectedBooking.treatments?.title || selectedBooking.override_reason || 'Treatment',
+          appointmentTime: formatUKDateTime(selectedBooking.start_time),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update booking status');
+
+      if (shouldSendEmail) {
+        await triggerCancellationEmail({ ...selectedBooking, status: newStatus });
+      }
+
+      setSelectedBooking({ ...selectedBooking, status: newStatus });
+      loadData();
+      alert(shouldSendEmail ? 'Booking cancelled and cancellation email sent.' : `Booking status updated to ${newStatus}.`);
+    } catch (err: any) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setUpdatingStatus(false);
+    }
   };
 
   const handleAddPostTreatmentNote = async (e: React.FormEvent) => {
@@ -335,57 +413,97 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleSaveBespokePackage = async (e: React.FormEvent) => {
+  const handleSaveTreatmentOrBespoke = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedBooking) return;
 
-    const numericPrice = Number(bespokePrice);
-    if (!bespokeTitle.trim() || Number.isNaN(numericPrice)) {
-      alert('Please enter a bespoke package name and valid price.');
-      return;
-    }
-
     setSavingBespoke(true);
     try {
-      const startMs = new Date(selectedBooking.start_time).getTime();
-      const computedEndTime = Number.isNaN(startMs)
-        ? selectedBooking.end_time
-        : new Date(startMs + (Number(bespokeDuration) || 60) * 60000).toISOString();
+      if (selectedPackageOption === '__bespoke__') {
+        const numericPrice = Number(bespokePrice);
+        if (!bespokeTitle.trim() || Number.isNaN(numericPrice)) {
+          alert('Please enter a bespoke package name and valid price.');
+          setSavingBespoke(false);
+          return;
+        }
 
-      const reasonLabel = bespokeNotes.trim()
-        ? `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins) — ${bespokeNotes.trim()}`
-        : `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins)`;
+        const startMs = new Date(selectedBooking.start_time).getTime();
+        const computedEndTime = Number.isNaN(startMs)
+          ? selectedBooking.end_time
+          : new Date(startMs + (Number(bespokeDuration) || 60) * 60000).toISOString();
 
-      const updatedNotes = bespokeNotes.trim()
-        ? (selectedBooking.notes ? `${selectedBooking.notes}\n[Bespoke Package] ${reasonLabel}` : `[Bespoke Package] ${reasonLabel}`)
-        : selectedBooking.notes;
+        const reasonLabel = bespokeNotes.trim()
+          ? `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins) — ${bespokeNotes.trim()}`
+          : `Bespoke Package: ${bespokeTitle.trim()} (${bespokeDuration} mins)`;
 
-      const res = await fetch('/api/admin/bookings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'update_booking_full',
-          id: selectedBooking.id,
+        const updatedNotes = bespokeNotes.trim()
+          ? (selectedBooking.notes ? `${selectedBooking.notes}\n[Bespoke Package] ${reasonLabel}` : `[Bespoke Package] ${reasonLabel}`)
+          : selectedBooking.notes;
+
+        const res = await fetch('/api/admin/bookings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'update_booking_full',
+            id: selectedBooking.id,
+            end_time: computedEndTime,
+            price_override: numericPrice,
+            override_reason: reasonLabel,
+            notes: updatedNotes,
+            send_email: false,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to save bespoke package');
+
+        setSelectedBooking({
+          ...selectedBooking,
           end_time: computedEndTime,
           price_override: numericPrice,
           override_reason: reasonLabel,
           notes: updatedNotes,
-          send_email: false,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save bespoke package');
+        });
+        loadData();
+        alert('Bespoke package saved.');
+      } else {
+        const chosenTreatment = treatments.find((t) => t.id === selectedPackageOption);
+        if (!chosenTreatment) {
+          setSavingBespoke(false);
+          return;
+        }
 
-      setSelectedBooking({
-        ...selectedBooking,
-        end_time: computedEndTime,
-        price_override: numericPrice,
-        override_reason: reasonLabel,
-        notes: updatedNotes,
-      });
-      setIsBespokeMode(false);
-      loadData();
-      alert('Bespoke package saved on appointment.');
+        const startMs = new Date(selectedBooking.start_time).getTime();
+        const computedEndTime = Number.isNaN(startMs)
+          ? selectedBooking.end_time
+          : new Date(startMs + (chosenTreatment.duration_minutes || 60) * 60000).toISOString();
+
+        const res = await fetch('/api/admin/bookings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'update_booking_full',
+            id: selectedBooking.id,
+            treatment_id: chosenTreatment.id,
+            end_time: computedEndTime,
+            price_override: null,
+            override_reason: null,
+            send_email: false,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to update treatment');
+
+        setSelectedBooking({
+          ...selectedBooking,
+          treatment_id: chosenTreatment.id,
+          treatments: chosenTreatment,
+          end_time: computedEndTime,
+          price_override: undefined,
+          override_reason: undefined,
+        });
+        loadData();
+        alert('Treatment updated.');
+      }
     } catch (err: any) {
       alert(`Error: ${err.message}`);
     } finally {
@@ -1124,7 +1242,7 @@ export default function AdminDashboard() {
                 <CalendarIcon className="w-4 h-4 text-[#693F00]" />
                 <div>
                   <h2 className="font-serif text-2xl text-[#2C332B]">Next 7 Days</h2>
-                  <p className="text-xs text-[#6B7280]">Click any appointment to view details, bespoke packages, or post-treatment notes</p>
+                  <p className="text-xs text-[#6B7280]">Click any appointment to view details, select a bespoke package, or log post-treatment notes</p>
                 </div>
               </div>
               <Link href="/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:underline">
@@ -1869,9 +1987,21 @@ export default function AdminDashboard() {
                     {selectedBooking.treatments?.duration_minutes ? ` (${selectedBooking.treatments.duration_minutes} mins)` : ''}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-[#F9FAFB]">
+                <div className="flex justify-between items-center py-1 border-b border-[#F9FAFB]">
                   <span className="text-[#6B7280]">Status:</span>
-                  <span className="font-semibold capitalize text-[#2C332B]">{selectedBooking.status}</span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      disabled={updatingStatus}
+                      value={selectedBooking.status}
+                      onChange={(e) => handleUpdateBookingStatus(e.target.value)}
+                      className="px-2.5 py-1 bg-[#FAF9F6] border border-[#E5E7EB] rounded-lg text-xs font-semibold capitalize text-[#2C332B]"
+                    >
+                      <option value="confirmed">confirmed</option>
+                      <option value="pending">pending</option>
+                      <option value="completed">completed</option>
+                      <option value="cancelled">cancelled</option>
+                    </select>
+                  </div>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[#F9FAFB]">
                   <span className="text-[#6B7280]">Price:</span>
@@ -1904,80 +2034,90 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Bespoke Package Builder (works on any standard appointment) */}
+              {/* Treatment / Bespoke Package Dropdown */}
               <div className="pt-2 border-t border-[#F3F4F6] space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
-                    <Package className="w-3.5 h-3.5" />
-                    Bespoke Package
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsBespokeMode(!isBespokeMode)}
-                    className="text-xs font-semibold text-[#693F00] underline hover:text-black cursor-pointer"
-                  >
-                    {isBespokeMode ? 'Cancel Bespoke Edit' : 'Create / Edit Bespoke Package'}
-                  </button>
-                </div>
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
+                  <Package className="w-3.5 h-3.5" />
+                  Treatment or Bespoke Package
+                </span>
 
-                {isBespokeMode && (
-                  <form onSubmit={handleSaveBespokePackage} className="p-4 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-3">
-                    <div>
-                      <label className="block text-[11px] uppercase font-semibold mb-1">Bespoke Package Name</label>
-                      <input
-                        type="text"
-                        required
-                        value={bespokeTitle}
-                        onChange={(e) => setBespokeTitle(e.target.value)}
-                        placeholder="e.g. Back, Neck & Shoulders + Hot Stones Bespoke"
-                        className="w-full p-2.5 bg-white border rounded-xl text-xs"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] uppercase font-semibold mb-1">Duration (mins)</label>
-                        <input
-                          type="number"
-                          min={15}
-                          step={15}
-                          required
-                          value={bespokeDuration}
-                          onChange={(e) => setBespokeDuration(Number(e.target.value) || 60)}
-                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] uppercase font-semibold mb-1">Package Price (£)</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          required
-                          value={bespokePrice}
-                          onChange={(e) => setBespokePrice(e.target.value)}
-                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] uppercase font-semibold mb-1">Included Treatments / Package Notes</label>
-                      <input
-                        type="text"
-                        value={bespokeNotes}
-                        onChange={(e) => setBespokeNotes(e.target.value)}
-                        placeholder="e.g. 45m deep tissue + 30m scalp ritual"
-                        className="w-full p-2.5 bg-white border rounded-xl text-xs"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={savingBespoke}
-                      className="w-full py-2.5 bg-[#693F00] text-white text-xs font-semibold uppercase tracking-wider rounded-full hover:bg-[#523100] transition cursor-pointer"
+                <form onSubmit={handleSaveTreatmentOrBespoke} className="p-4 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-3">
+                  <div>
+                    <label className="block text-[11px] uppercase font-semibold mb-1">Select Option</label>
+                    <select
+                      value={selectedPackageOption}
+                      onChange={(e) => handlePackageDropdownChange(e.target.value)}
+                      className="w-full p-2.5 bg-white border border-[#E5E7EB] rounded-xl text-xs font-medium text-[#2C332B]"
                     >
-                      {savingBespoke ? 'Saving Package...' : 'Save Bespoke Package'}
-                    </button>
-                  </form>
-                )}
+                      {treatments.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.title} — £{t.price_gbp} ({t.duration_minutes} mins)
+                        </option>
+                      ))}
+                      <option value="__bespoke__">Bespoke Package (Custom)</option>
+                    </select>
+                  </div>
+
+                  {selectedPackageOption === '__bespoke__' && (
+                    <div className="space-y-3 pt-2 border-t border-[#E5E7EB]">
+                      <div>
+                        <label className="block text-[11px] uppercase font-semibold mb-1">Bespoke Package Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={bespokeTitle}
+                          onChange={(e) => setBespokeTitle(e.target.value)}
+                          placeholder="e.g. Full Body + Hot Stones Bespoke"
+                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] uppercase font-semibold mb-1">Duration (mins)</label>
+                          <input
+                            type="number"
+                            min={15}
+                            step={15}
+                            required
+                            value={bespokeDuration}
+                            onChange={(e) => setBespokeDuration(Number(e.target.value) || 60)}
+                            className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] uppercase font-semibold mb-1">Bespoke Price (£)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            required
+                            value={bespokePrice}
+                            onChange={(e) => setBespokePrice(e.target.value)}
+                            className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] uppercase font-semibold mb-1">Bespoke Package Details</label>
+                        <input
+                          type="text"
+                          value={bespokeNotes}
+                          onChange={(e) => setBespokeNotes(e.target.value)}
+                          placeholder="Type what is included in the bespoke package..."
+                          className="w-full p-2.5 bg-white border rounded-xl text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingBespoke}
+                    className="w-full py-2.5 bg-[#693F00] text-white text-xs font-semibold uppercase tracking-wider rounded-full hover:bg-[#523100] transition cursor-pointer"
+                  >
+                    {savingBespoke ? 'Saving...' : 'Save Selection'}
+                  </button>
+                </form>
               </div>
 
               {/* Timestamped Post-Treatment Notes (saves to booking & CRM) */}
