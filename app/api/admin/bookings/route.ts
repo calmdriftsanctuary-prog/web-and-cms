@@ -27,6 +27,22 @@ function formatUKDateTime(dateString: string): string {
   return `${formattedDate} at ${formattedTime}`;
 }
 
+function getUKTimestampLabel(date = new Date()): string {
+  const formattedDate = date.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Europe/London',
+  });
+  const formattedTime = date.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Europe/London',
+  });
+  return `${formattedDate} · ${formattedTime} UK`;
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -203,6 +219,125 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { type, id, status, treatment_id, start_time, end_time, notes, trigger_email, price_override, override_reason, send_email, target_date, final_price } = body;
+
+    if (type === 'add_post_treatment_note') {
+      const bookingId = id || body.booking_id;
+      const rawNote = String(body.note ?? notes ?? '').trim();
+
+      if (!bookingId) {
+        return NextResponse.json({ error: 'Booking ID is required for post-treatment notes' }, { status: 400 });
+      }
+      if (!rawNote) {
+        return NextResponse.json({ error: 'Post-treatment note cannot be empty' }, { status: 400 });
+      }
+
+      const { data: targetBooking, error: fetchBookingErr } = await supabase
+        .from('bookings')
+        .select('*, treatments(title)')
+        .eq('id', bookingId)
+        .single();
+
+      if (fetchBookingErr || !targetBooking) {
+        return NextResponse.json({ error: 'Booking record not found' }, { status: 404 });
+      }
+
+      const now = new Date();
+      const recordedAt = now.toISOString();
+      const ukTimestamp = getUKTimestampLabel(now);
+      const treatmentLabel = targetBooking.treatments?.title || 'Treatment';
+
+      const noteEntry = {
+        id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        booking_id: targetBooking.id,
+        treatment_title: treatmentLabel,
+        note: rawNote,
+        recorded_at: recordedAt,
+        uk_timestamp: ukTimestamp,
+      };
+
+      const existingBookingNotes = Array.isArray(targetBooking.post_treatment_notes)
+        ? targetBooking.post_treatment_notes
+        : [];
+      const updatedBookingNotes = [noteEntry, ...existingBookingNotes];
+
+      // 1. Update the specific treatment/booking record
+      const formattedLine = `[Post-Treatment · ${ukTimestamp} · ${treatmentLabel}] ${rawNote}`;
+      const nextBookingNotesText = targetBooking.notes
+        ? `${targetBooking.notes}\n${formattedLine}`
+        : formattedLine;
+
+      const { error: bookingUpdateErr } = await supabase
+        .from('bookings')
+        .update({
+          post_treatment_notes: updatedBookingNotes,
+          latest_treatment_note: formattedLine,
+          notes: nextBookingNotesText,
+        })
+        .eq('id', targetBooking.id);
+
+      if (bookingUpdateErr) {
+        // Fallback if post_treatment_notes / latest_treatment_note columns do not exist yet
+        const { error: fallbackErr } = await supabase
+          .from('bookings')
+          .update({ notes: nextBookingNotesText })
+          .eq('id', targetBooking.id);
+        if (fallbackErr) throw fallbackErr;
+      }
+
+      // 2. Sync to CRM client history across other bookings for the same client email/name
+      const clientEmail = (targetBooking.client_email || '').trim().toLowerCase();
+      const clientName = (targetBooking.client_name || '').trim();
+
+      let relatedBookings: any[] = [];
+      if (clientEmail && clientEmail !== 'awaiting completion') {
+        const { data: byEmail } = await supabase
+          .from('bookings')
+          .select('id, post_treatment_notes, notes')
+          .ilike('client_email', clientEmail)
+          .neq('id', targetBooking.id);
+        relatedBookings = byEmail || [];
+      } else if (clientName) {
+        const { data: byName } = await supabase
+          .from('bookings')
+          .select('id, post_treatment_notes, notes')
+          .ilike('client_name', clientName)
+          .neq('id', targetBooking.id);
+        relatedBookings = byName || [];
+      }
+
+      for (const rel of relatedBookings) {
+        const relNotesList = Array.isArray(rel.post_treatment_notes) ? rel.post_treatment_notes : [];
+        const alreadyHasNote = relNotesList.some((n: any) => n?.id === noteEntry.id);
+        if (alreadyHasNote) continue;
+
+        const nextRelList = [noteEntry, ...relNotesList];
+        const relFormattedLine = `[CRM Treatment Note · ${ukTimestamp} · ${treatmentLabel}] ${rawNote}`;
+        const nextRelNotesText = rel.notes ? `${rel.notes}\n${relFormattedLine}` : relFormattedLine;
+
+        const { error: relErr } = await supabase
+          .from('bookings')
+          .update({
+            post_treatment_notes: nextRelList,
+            latest_treatment_note: relFormattedLine,
+            notes: nextRelNotesText,
+          })
+          .eq('id', rel.id);
+
+        if (relErr) {
+          await supabase
+            .from('bookings')
+            .update({ notes: nextRelNotesText })
+            .eq('id', rel.id);
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        note: noteEntry,
+        syncedBookingsCount: relatedBookings.length + 1,
+        message: 'Post-treatment note saved to treatment and CRM record with UK timestamp',
+      });
+    }
 
     if (type === 'generate_link_booking') {
       const { treatment_id, start_time, client_name, client_email, client_phone, price_override, override_reason } = body;
