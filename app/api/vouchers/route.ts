@@ -88,8 +88,8 @@ export async function POST(request: Request) {
     // 2. Start Date (Size 36px, X: 240, Y: 544, Left-aligned)
     pdfDoc.fontSize(36).text(formattedStartDate, 240, 544, { width: 500, align: 'left', lineBreak: false });
 
-    // 3. Voucher Reference (Size 37px, X: 460, Y: 1116, Left-aligned)
-    pdfDoc.fontSize(37).fillColor('#693F00').text(voucherCode, 460, 1116, { width: 600, align: 'left', lineBreak: false });
+    // 3. Voucher Reference (Size 33px, X: 435, Y: 1116, Left-aligned)
+    pdfDoc.fontSize(33).fillColor('#693F00').text(voucherCode, 435, 1116, { width: 600, align: 'left', lineBreak: false });
 
     // 4. QR Code (188x188 px, X: 1449, Y: 947)
     pdfDoc.image(qrBuffer, 1449, 947, { width: 188, height: 188 });
