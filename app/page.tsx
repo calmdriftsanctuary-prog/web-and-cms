@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Script from 'next/script';
 import Link from 'next/link';
 import PromoPopup from '@/components/PromoPopup';
-import { Sparkles, Star, Send } from 'lucide-react';
+import { Star, Send, Calendar, Gift } from 'lucide-react';
 
 interface Treatment {
   id: string;
@@ -48,6 +48,8 @@ interface FormField {
   is_custom: boolean;
 }
 
+const isV2BookingEnabled = process.env.NEXT_PUBLIC_ENABLE_V2_BOOKING === 'true';
+
 export default function HomePage() {
   const [treatments, setTreatments] = useState<Treatment[]>([]);
   const [content, setContent] = useState<Record<string, string>>({});
@@ -70,7 +72,7 @@ export default function HomePage() {
     ])
       .then(([bookingData, galleryData, reviewData]) => {
         if (bookingData.treatments) setTreatments(bookingData.treatments);
-        
+
         if (bookingData.pageContent) {
           const contentMap: Record<string, string> = {};
           bookingData.pageContent.forEach((item: any) => {
@@ -98,7 +100,7 @@ export default function HomePage() {
           { id: 'def-4', field_name: 'notes', field_label: 'special requests / notes', field_type: 'textarea', is_required: false, display_order: 4 }
         ];
 
-        let standardFields = defaultDefs
+        const standardFields = defaultDefs
           .filter((def) => {
             if (configMap.has(def.field_name)) {
               return configMap.get(def.field_name) === true;
@@ -115,7 +117,7 @@ export default function HomePage() {
               is_custom: false
             };
           });
-          
+
         const customFields = (bookingData.customFields || [])
           .filter((f: any) => f.form_type === 'booking')
           .map((f: any) => ({ ...f, is_custom: true, is_active: true, field_name: f.field_label, field_label: f.field_label.toLowerCase() }));
@@ -125,7 +127,7 @@ export default function HomePage() {
 
         if (galleryData.images) setGalleryImages(galleryData.images);
         if (reviewData.reviews) setReviews(reviewData.reviews.filter((r: Review) => r.is_visible));
-        
+
         setLoadingInitial(false);
       })
       .catch((err) => {
@@ -169,7 +171,7 @@ export default function HomePage() {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'failed to send enquiry.');
-      
+
       setFormSuccess(true);
       setFormData({});
     } catch (err: any) {
@@ -224,12 +226,40 @@ export default function HomePage() {
         <div className="text-center mb-5">
           <span className="text-xs lowercase tracking-widest text-[#693F00] font-semibold">begin your journey</span>
           <h2 className="text-3xl md:text-4xl font-serif text-gray-900 mt-2 mb-2 lowercase">
-            {content.booking_title ? content.booking_title.toLowerCase() : 'request a sanctuary appointment'}
+            {isV2BookingEnabled
+              ? 'book your sanctuary appointment'
+              : content.booking_title
+              ? content.booking_title.toLowerCase()
+              : 'request a sanctuary appointment'}
           </h2>
           <p className="text-gray-600 max-w-xl mx-auto text-xs sm:text-sm leading-relaxed lowercase">
-            {content.booking_subtext ? content.booking_subtext.toLowerCase() : 'to ensure a bespoke and restorative experience, treatments are booked on a personal request basis.'}
+            {isV2BookingEnabled
+              ? 'choose your treatment, pick a live time slot, and secure your appointment with a £10 non-refundable deposit.'
+              : content.booking_subtext
+              ? content.booking_subtext.toLowerCase()
+              : 'to ensure a bespoke and restorative experience, treatments are booked on a personal request basis.'}
           </p>
         </div>
+
+        {/* v2 Online Booking & Gift Vouchers CTAs (Preview / v2-jan-2027 only when flag is true) */}
+        {isV2BookingEnabled && (
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-6">
+            <Link
+              href="/v2/book"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 py-3.5 bg-[#693F00] text-white text-xs lowercase tracking-widest rounded-full font-semibold hover:bg-[#523100] transition shadow-sm"
+            >
+              <Calendar className="w-4 h-4" />
+              <span>book online now &rarr;</span>
+            </Link>
+            <Link
+              href="/v2/vouchers"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 py-3.5 bg-white text-[#693F00] border border-[#693F00] text-xs lowercase tracking-widest rounded-full font-semibold hover:bg-[#FAF9F6] transition shadow-sm"
+            >
+              <Gift className="w-4 h-4" />
+              <span>buy a gift voucher &rarr;</span>
+            </Link>
+          </div>
+        )}
 
         {/* Loyalty Program Call to Action Button */}
         <div className="text-center mb-6">
@@ -271,7 +301,7 @@ export default function HomePage() {
           <h3 className="font-serif text-xl text-gray-900 mb-5 text-center border-b pb-4 lowercase">
             {content.enquiry_heading ? content.enquiry_heading.toLowerCase() : 'or submit an enquiry directly'}
           </h3>
-          
+
           {formSuccess ? (
             <div className="text-center py-6 space-y-4 lowercase">
               <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
@@ -284,13 +314,13 @@ export default function HomePage() {
           ) : (
             <form onSubmit={handleenquirySubmit} className="space-y-4">
               {formError && <div className="p-3 bg-red-50 text-red-600 text-xs rounded-lg border border-red-200 lowercase">{formError}</div>}
-              
+
               {bookingFields.map((field) => (
                 <div key={field.id}>
                   <label className="block text-xs font-semibold lowercase tracking-wider mb-1 text-gray-700">
                     {field.field_label} {field.is_required && <span className="text-red-500">*</span>}
                   </label>
-                  
+
                   {field.field_type === 'textarea' || field.field_name === 'notes' ? (
                     <textarea
                       required={field.is_required}
@@ -375,7 +405,7 @@ export default function HomePage() {
             <h2 className="font-serif text-2xl sm:text-3xl text-gray-900">{content.gallery_heading ? content.gallery_heading.toLowerCase() : 'calm drift sanctuary space'}</h2>
             <p className="text-xs text-gray-500 tracking-wider">{content.gallery_subtext ? content.gallery_subtext.toLowerCase() : 'a glimpse into our restorative environment'}</p>
           </div>
-          
+
           <div className="w-full overflow-x-auto pb-4 pt-2 scrollbar-none">
             <div className="flex gap-4 px-6 md:justify-center w-max mx-auto">
               {displayedGallery.map((img) => (
