@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, X, Package, FileText, CreditCard, CheckCircle2 } from 'lucide-react';
+import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, Clock, X, Package, FileText, CreditCard, CheckCircle2 } from 'lucide-react';
 import { formatUKDateTime } from '@/lib/formatDate';
 import LinkGenerator from '@/app/admin/components/LinkGenerator';
 
@@ -263,7 +263,6 @@ export default function V2AdminDashboard() {
   const [postTreatmentNoteInput, setPostTreatmentNoteInput] = useState('');
   const [savingPostNote, setSavingPostNote] = useState(false);
 
-  // Dropdown selection: either a treatment ID or '__bespoke__'
   const [selectedPackageOption, setSelectedPackageOption] = useState<string>('');
   const [bespokeTitle, setBespokeTitle] = useState('');
   const [bespokeDuration, setBespokeDuration] = useState<number>(60);
@@ -1223,7 +1222,6 @@ export default function V2AdminDashboard() {
   const completedBookingsCount = bookings.filter(b => b.status !== 'cancelled').length;
   const averageBookingValue = completedBookingsCount > 0 ? Math.round(totalRevenue / completedBookingsCount) : 0;
 
-  // Preview calculation inside the open modal
   const modalDepositPaid = selectedBooking ? Number(selectedBooking.deposit_paid || 0) : 0;
   const modalVoucherApplied = selectedBooking ? Number(selectedBooking.voucher_amount_applied || 0) : 0;
   const modalAlreadyPaidBalance = Boolean(selectedBooking?.balance_paid_at);
@@ -1256,6 +1254,15 @@ export default function V2AdminDashboard() {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            {/* Prominent Availability Windows CTA */}
+            <Link
+              href="/v2/admin/calendar"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[#693F00] hover:bg-[#523100] text-white text-xs font-semibold uppercase tracking-wider shadow-sm transition whitespace-nowrap"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Availability Windows</span>
+            </Link>
+
             {/* Mobile Dropdown Menu Selector */}
             <div className="block md:hidden w-full">
               <select
@@ -1281,7 +1288,7 @@ export default function V2AdminDashboard() {
             {/* Desktop Pill Navigation */}
             <div className="hidden md:flex flex-wrap bg-white p-1 rounded-full border border-[#E5E7EB] shadow-sm items-center gap-1">
               <Link href="/v2/admin/calendar" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
-                v2 Calendar ↗️
+                Availability Windows ↗️
               </Link>
               <Link href="/v2/book" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
                 v2 Book ↗️
@@ -1332,7 +1339,7 @@ export default function V2AdminDashboard() {
 
             {/* Quick Links for Mobile Sub-pages */}
             <div className="flex md:hidden items-center justify-between gap-2 px-1 overflow-x-auto py-1">
-              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">v2 Calendar ↗️</Link>
+              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Availability Windows ↗️</Link>
               <Link href="/v2/book" className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] underline whitespace-nowrap">v2 Book ↗️</Link>
               <Link href="/v2/vouchers" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">v2 Vouchers ↗️</Link>
               <Link href="/admin/receipts" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Receipts ↗️</Link>
@@ -1342,7 +1349,7 @@ export default function V2AdminDashboard() {
 
         {activeTab === 'overview' && (
           <section className="bg-white p-6 sm:p-8 rounded-2xl border border-[#E5E7EB] shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F3F4F6] pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F3F4F6] pb-4">
               <div className="flex items-center gap-2">
                 <CalendarIcon className="w-4 h-4 text-[#693F00]" />
                 <div>
@@ -1350,8 +1357,12 @@ export default function V2AdminDashboard() {
                   <p className="text-xs text-[#6B7280]">Click any appointment to inspect booking timestamp, deposit/balance, edit treatment or price, or log notes</p>
                 </div>
               </div>
-              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:underline">
-                Manage Availability Windows &rarr;
+              <Link
+                href="/v2/admin/calendar"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FAF9F6] border border-[#693F00] text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:bg-[#693F00] hover:text-white transition whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Set Availability Windows &rarr;</span>
               </Link>
             </div>
 
