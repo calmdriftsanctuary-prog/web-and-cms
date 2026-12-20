@@ -2,9 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, X, Package, FileText } from 'lucide-react';
+import { Sparkles, Trash2, Plus, ArrowUp, ArrowDown, Calendar as CalendarIcon, X, Package, FileText, CreditCard, CheckCircle2 } from 'lucide-react';
 import { formatUKDateTime } from '@/lib/formatDate';
-import LinkGenerator from './components/LinkGenerator';
+import LinkGenerator from '@/app/admin/components/LinkGenerator';
 
 interface PostTreatmentNote {
   id: string;
@@ -17,6 +17,7 @@ interface PostTreatmentNote {
 
 interface Booking {
   id: string;
+  created_at?: string;
   client_name: string;
   client_email: string;
   client_phone: string;
@@ -27,8 +28,15 @@ interface Booking {
   treatment_id?: string;
   marketing_opt_in?: boolean;
   marketing_opt_in_at?: string;
-  price_override?: number;
-  override_reason?: string;
+  price_override?: number | null;
+  override_reason?: string | null;
+  deposit_paid?: number | null;
+  balance_due?: number | null;
+  balance_paid_at?: string | null;
+  voucher_code?: string | null;
+  voucher_amount_applied?: number | null;
+  receipt_ref?: string | null;
+  stripe_session_id?: string | null;
   post_treatment_notes?: PostTreatmentNote[];
   latest_treatment_note?: string;
   treatments?: {
@@ -202,6 +210,35 @@ function parseNotesFromBooking(booking: Booking): PostTreatmentNote[] {
   });
 }
 
+function getEffectivePrice(booking: Booking): number {
+  if (booking.price_override !== null && booking.price_override !== undefined) {
+    return Number(booking.price_override) || 0;
+  }
+  return Number(booking.treatments?.price_gbp || 0);
+}
+
+function computeRecalculatedBalance(
+  newTotalPrice: number,
+  depositPaid: number,
+  voucherApplied: number,
+  alreadyPaidBalance: boolean
+): { balanceDue: number; extraOwedIfAlreadySettled: number } {
+  const remainingAfterCredits = Math.max(
+    0,
+    Number((newTotalPrice - depositPaid - voucherApplied).toFixed(2))
+  );
+  if (alreadyPaidBalance) {
+    return {
+      balanceDue: 0,
+      extraOwedIfAlreadySettled: remainingAfterCredits,
+    };
+  }
+  return {
+    balanceDue: remainingAfterCredits,
+    extraOwedIfAlreadySettled: 0,
+  };
+}
+
 async function triggerCancellationEmail(booking: Booking) {
   const res = await fetch('/api/admin/bookings', {
     method: 'POST',
@@ -219,7 +256,7 @@ async function triggerCancellationEmail(booking: Booking) {
   return res;
 }
 
-export default function AdminDashboard() {
+export default function V2AdminDashboard() {
   const [activeTab, setActiveTab] = useState<'overview' | 'crm' | 'cms' | 'links' | 'popup' | 'gallery' | 'social' | 'content' | 'templates' | 'forms' | 'reviews' | 'reports'>('overview');
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
 
@@ -234,6 +271,7 @@ export default function AdminDashboard() {
   const [bespokeNotes, setBespokeNotes] = useState('');
   const [savingBespoke, setSavingBespoke] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [markingBalancePaid, setMarkingBalancePaid] = useState(false);
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [treatments, setTreatments] = useState<Treatment[]>([]);
@@ -305,14 +343,12 @@ export default function AdminDashboard() {
 
     setSelectedPackageOption(initialOption);
 
-    const currentPrice = booking.price_override !== null && booking.price_override !== undefined
-      ? String(booking.price_override)
-      : String(booking.treatments?.price_gbp ?? '');
+    const currentPrice = getEffectivePrice(booking);
     const currentDuration = booking.treatments?.duration_minutes || 60;
 
     setBespokeTitle(hasExistingBespoke ? (booking.override_reason || 'Bespoke Package') : '');
     setBespokeDuration(currentDuration);
-    setBespokePrice(currentPrice);
+    setBespokePrice(String(currentPrice));
     setBespokeNotes('');
   };
 
@@ -322,12 +358,39 @@ export default function AdminDashboard() {
       if (!bespokeTitle.trim()) {
         setBespokeTitle(selectedBooking?.treatments?.title ? `${selectedBooking.treatments.title} Bespoke` : 'Bespoke Package');
       }
-      if (!bespokePrice.trim()) {
-        const fallbackPrice = selectedBooking?.price_override !== null && selectedBooking?.price_override !== undefined
-          ? String(selectedBooking.price_override)
-          : String(selectedBooking?.treatments?.price_gbp ?? '');
-        setBespokePrice(fallbackPrice);
+      if (!bespokePrice.trim() && selectedBooking) {
+        setBespokePrice(String(getEffectivePrice(selectedBooking)));
       }
+    }
+  };
+
+  const handleMarkBalancePaidInModal = async () => {
+    if (!selectedBooking) return;
+    setMarkingBalancePaid(true);
+    try {
+      const res = await fetch('/api/v2/bookings/mark-balance-paid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookingId: selectedBooking.id,
+          paymentMethod: 'stripe_tap_to_pay',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not mark balance paid.');
+
+      const paidAt = data.balance_paid_at || new Date().toISOString();
+      setSelectedBooking({
+        ...selectedBooking,
+        balance_due: 0,
+        balance_paid_at: paidAt,
+      });
+      loadData();
+      alert('Remaining balance marked as paid (Stripe Tap to Pay).');
+    } catch (err: any) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setMarkingBalancePaid(false);
     }
   };
 
@@ -417,6 +480,10 @@ export default function AdminDashboard() {
     e.preventDefault();
     if (!selectedBooking) return;
 
+    const depositPaid = Number(selectedBooking.deposit_paid || 0);
+    const voucherApplied = Number(selectedBooking.voucher_amount_applied || 0);
+    const alreadyPaidBalance = Boolean(selectedBooking.balance_paid_at);
+
     setSavingBespoke(true);
     try {
       if (selectedPackageOption === '__bespoke__') {
@@ -440,6 +507,13 @@ export default function AdminDashboard() {
           ? (selectedBooking.notes ? `${selectedBooking.notes}\n[Bespoke Package] ${reasonLabel}` : `[Bespoke Package] ${reasonLabel}`)
           : selectedBooking.notes;
 
+        const { balanceDue, extraOwedIfAlreadySettled } = computeRecalculatedBalance(
+          numericPrice,
+          depositPaid,
+          voucherApplied,
+          alreadyPaidBalance
+        );
+
         const res = await fetch('/api/admin/bookings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -449,6 +523,7 @@ export default function AdminDashboard() {
             end_time: computedEndTime,
             price_override: numericPrice,
             override_reason: reasonLabel,
+            balance_due: balanceDue,
             notes: updatedNotes,
             send_email: false,
           }),
@@ -461,10 +536,15 @@ export default function AdminDashboard() {
           end_time: computedEndTime,
           price_override: numericPrice,
           override_reason: reasonLabel,
+          balance_due: balanceDue,
           notes: updatedNotes,
         });
         loadData();
-        alert('Bespoke package saved.');
+        alert(
+          extraOwedIfAlreadySettled > 0
+            ? `Bespoke package saved. Previous balance was already marked paid — additional £${extraOwedIfAlreadySettled.toFixed(2)} owed for the price increase.`
+            : `Bespoke package saved. Updated remaining balance due: £${balanceDue.toFixed(2)}.`
+        );
       } else {
         const chosenTreatment = treatments.find((t) => t.id === selectedPackageOption);
         if (!chosenTreatment) {
@@ -477,6 +557,14 @@ export default function AdminDashboard() {
           ? selectedBooking.end_time
           : new Date(startMs + (chosenTreatment.duration_minutes || 60) * 60000).toISOString();
 
+        const newPrice = Number(chosenTreatment.price_gbp || 0);
+        const { balanceDue, extraOwedIfAlreadySettled } = computeRecalculatedBalance(
+          newPrice,
+          depositPaid,
+          voucherApplied,
+          alreadyPaidBalance
+        );
+
         const res = await fetch('/api/admin/bookings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -487,6 +575,7 @@ export default function AdminDashboard() {
             end_time: computedEndTime,
             price_override: null,
             override_reason: null,
+            balance_due: balanceDue,
             send_email: false,
           }),
         });
@@ -500,9 +589,14 @@ export default function AdminDashboard() {
           end_time: computedEndTime,
           price_override: undefined,
           override_reason: undefined,
+          balance_due: balanceDue,
         });
         loadData();
-        alert('Treatment updated.');
+        alert(
+          extraOwedIfAlreadySettled > 0
+            ? `Treatment updated. Previous balance was already marked paid — additional £${extraOwedIfAlreadySettled.toFixed(2)} owed for the price increase.`
+            : `Treatment updated. Updated remaining balance due: £${balanceDue.toFixed(2)}.`
+        );
       }
     } catch (err: any) {
       alert(`Error: ${err.message}`);
@@ -536,7 +630,7 @@ export default function AdminDashboard() {
           { id: 'def-2', form_type: 'booking', field_name: 'client_email', field_label: 'Email Address', is_required: true, is_active: true, display_order: 2 },
           { id: 'def-3', form_type: 'booking', field_name: 'client_phone', field_label: 'Phone Number', is_required: true, is_active: true, display_order: 3 },
           { id: 'def-4', form_type: 'booking', field_name: 'notes', field_label: 'Special Requests / Notes', is_required: false, is_active: true, display_order: 4 },
-          
+
           { id: 'def-5', form_type: 'contact', field_name: 'client_name', field_label: 'Full Name', is_required: true, is_active: true, display_order: 1 },
           { id: 'def-6', form_type: 'contact', field_name: 'client_email', field_label: 'Email Address', is_required: true, is_active: true, display_order: 2 },
           { id: 'def-7', form_type: 'contact', field_name: 'client_phone', field_label: 'Phone Number', is_required: true, is_active: true, display_order: 3 },
@@ -571,7 +665,7 @@ export default function AdminDashboard() {
         });
 
         setFieldConfigs(mergedFields);
-        
+
         const loadedTemplates = data.templates || [];
         setTemplates(loadedTemplates);
 
@@ -592,7 +686,7 @@ export default function AdminDashboard() {
 
         const activeTmpl = loadedTemplates.find((t: any) => t.key === editingTemplateKey);
         const defaults = DEFAULT_TEMPLATES[editingTemplateKey] || { subject: '', content: '', button_text: '' };
-        
+
         setTemplateSubject(activeTmpl?.subject || activeTmpl?.title || defaults.subject);
         setTemplateContent(activeTmpl?.content || defaults.content);
         setTemplateButtonText(activeTmpl?.button_text ?? defaults.button_text);
@@ -713,10 +807,7 @@ export default function AdminDashboard() {
       }
     }
     if (booking.status !== 'cancelled') {
-      const effectivePrice = booking.price_override !== null && booking.price_override !== undefined 
-        ? Number(booking.price_override) 
-        : (booking.treatments?.price_gbp || 0);
-      acc[uniqueKey].totalSpend += effectivePrice;
+      acc[uniqueKey].totalSpend += getEffectivePrice(booking);
     }
     if (booking.marketing_opt_in) {
       acc[uniqueKey].marketingOptIn = true;
@@ -1030,12 +1121,12 @@ export default function AdminDashboard() {
     await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        type: 'custom_field', 
-        form_type: formTypeTab, 
-        field_label: fieldLabel, 
-        field_type: fieldType, 
-        options: fieldOptions, 
+      body: JSON.stringify({
+        type: 'custom_field',
+        form_type: formTypeTab,
+        field_label: fieldLabel,
+        field_type: fieldType,
+        options: fieldOptions,
         is_required: isRequired,
         display_order: customFields.length + 10
       }),
@@ -1059,12 +1150,12 @@ export default function AdminDashboard() {
   const handleSaveDefaultFieldConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingDefaultField) return;
-    
+
     await fetch('/api/admin/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        type: 'field_config', 
+      body: JSON.stringify({
+        type: 'field_config',
         id: editingDefaultField.id,
         form_type: editingDefaultField.form_type,
         field_name: editingDefaultField.field_name,
@@ -1127,15 +1218,26 @@ export default function AdminDashboard() {
 
   const totalRevenue = bookings
     .filter(b => b.status !== 'cancelled')
-    .reduce((acc, b) => {
-      const effectivePrice = b.price_override !== null && b.price_override !== undefined 
-        ? Number(b.price_override) 
-        : (b.treatments?.price_gbp || 0);
-      return acc + effectivePrice;
-    }, 0);
+    .reduce((acc, b) => acc + getEffectivePrice(b), 0);
 
   const completedBookingsCount = bookings.filter(b => b.status !== 'cancelled').length;
   const averageBookingValue = completedBookingsCount > 0 ? Math.round(totalRevenue / completedBookingsCount) : 0;
+
+  // Preview calculation inside the open modal
+  const modalDepositPaid = selectedBooking ? Number(selectedBooking.deposit_paid || 0) : 0;
+  const modalVoucherApplied = selectedBooking ? Number(selectedBooking.voucher_amount_applied || 0) : 0;
+  const modalAlreadyPaidBalance = Boolean(selectedBooking?.balance_paid_at);
+  const modalDraftPrice = selectedBooking
+    ? selectedPackageOption === '__bespoke__'
+      ? Number(bespokePrice || 0)
+      : Number(treatments.find((t) => t.id === selectedPackageOption)?.price_gbp ?? getEffectivePrice(selectedBooking))
+    : 0;
+  const modalBalanceCalc = computeRecalculatedBalance(
+    modalDraftPrice,
+    modalDepositPaid,
+    modalVoucherApplied,
+    modalAlreadyPaidBalance
+  );
 
   return (
     <main className="min-h-screen bg-[#FAF9F6] text-[#2C332B] font-sans p-4 sm:p-8 md:p-12">
@@ -1148,7 +1250,7 @@ export default function AdminDashboard() {
               className="inline-flex items-center space-x-1.5 text-[11px] font-semibold uppercase tracking-widest text-[#693F00] hover:underline cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Calm Drift Sanctuary Operating Hub</span>
+              <span>Calm Drift Sanctuary · v2 Operating Hub (/v2/admin)</span>
             </button>
             <h1 className="font-serif text-3xl md:text-4xl text-[#2C332B] mt-1">Practitioner Admin Portal</h1>
           </div>
@@ -1178,14 +1280,17 @@ export default function AdminDashboard() {
 
             {/* Desktop Pill Navigation */}
             <div className="hidden md:flex flex-wrap bg-white p-1 rounded-full border border-[#E5E7EB] shadow-sm items-center gap-1">
-              <Link href="/admin/calendar" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
-                Calendar ↗️
+              <Link href="/v2/admin/calendar" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
+                v2 Calendar ↗️
+              </Link>
+              <Link href="/v2/book" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
+                v2 Book ↗️
+              </Link>
+              <Link href="/v2/vouchers" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
+                v2 Vouchers ↗️
               </Link>
               <Link href="/admin/loyalty" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
                 Loyalty ↗️
-              </Link>
-              <Link href="/admin/vouchers" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
-                Vouchers ↗️
               </Link>
               <Link href="/admin/receipts" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
                 Receipts ↗️
@@ -1227,9 +1332,9 @@ export default function AdminDashboard() {
 
             {/* Quick Links for Mobile Sub-pages */}
             <div className="flex md:hidden items-center justify-between gap-2 px-1 overflow-x-auto py-1">
-              <Link href="/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] underline whitespace-nowrap">Calendar ↗️</Link>
-              <Link href="/admin/loyalty" className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] underline whitespace-nowrap">Loyalty ↗️</Link>
-              <Link href="/admin/vouchers" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Vouchers ↗️</Link>
+              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">v2 Calendar ↗️</Link>
+              <Link href="/v2/book" className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] underline whitespace-nowrap">v2 Book ↗️</Link>
+              <Link href="/v2/vouchers" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">v2 Vouchers ↗️</Link>
               <Link href="/admin/receipts" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Receipts ↗️</Link>
             </div>
           </div>
@@ -1242,11 +1347,11 @@ export default function AdminDashboard() {
                 <CalendarIcon className="w-4 h-4 text-[#693F00]" />
                 <div>
                   <h2 className="font-serif text-2xl text-[#2C332B]">Next 7 Days</h2>
-                  <p className="text-xs text-[#6B7280]">Click any appointment to view details, select a bespoke package, or log post-treatment notes</p>
+                  <p className="text-xs text-[#6B7280]">Click any appointment to inspect booking timestamp, deposit/balance, edit treatment or price, or log notes</p>
                 </div>
               </div>
-              <Link href="/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:underline">
-                Full Calendar View &rarr;
+              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:underline">
+                Manage Availability Windows &rarr;
               </Link>
             </div>
 
@@ -1270,9 +1375,8 @@ export default function AdminDashboard() {
                     ) : (
                       <div className="space-y-2">
                         {day.bookings.map((b) => {
-                          const effectivePrice = b.price_override !== null && b.price_override !== undefined
-                            ? Number(b.price_override)
-                            : (b.treatments?.price_gbp || 0);
+                          const effectivePrice = getEffectivePrice(b);
+                          const balanceDue = Number(b.balance_due ?? 0);
 
                           return (
                             <button
@@ -1290,12 +1394,22 @@ export default function AdminDashboard() {
                                   {b.treatments?.title || 'Treatment'}
                                   {b.treatments?.duration_minutes ? ` (${b.treatments.duration_minutes} mins)` : ''}
                                 </span>
+                                {b.receipt_ref && (
+                                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-white border border-[#E5E7EB] text-[#6B7280]">
+                                    {b.receipt_ref}
+                                  </span>
+                                )}
                               </div>
                               <div className="flex items-center gap-3 self-end sm:self-center">
+                                {balanceDue > 0 && !b.balance_paid_at && (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[#693F00] font-semibold text-[11px]">
+                                    Bal £{balanceDue.toFixed(2)} due
+                                  </span>
+                                )}
                                 <span className="capitalize px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[11px] text-[#4B5563]">
                                   {b.status}
                                 </span>
-                                <span className="font-semibold text-[#2C332B]">£{effectivePrice}</span>
+                                <span className="font-semibold text-[#2C332B]">£{effectivePrice.toFixed(2)}</span>
                               </div>
                             </button>
                           );
@@ -1386,19 +1500,19 @@ export default function AdminDashboard() {
                   </div>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {selectedClient.bookings.map((b) => {
-                      const effectivePrice = b.price_override !== null && b.price_override !== undefined ? Number(b.price_override) : (b.treatments?.price_gbp || 0);
+                      const effectivePrice = getEffectivePrice(b);
                       return (
                         <div key={b.id} className="p-3 bg-[#FAF9F6] border rounded-xl text-xs space-y-1">
                           <div className="flex justify-between items-center">
                             <strong>{b.treatments?.title || 'Treatment'}</strong> (£{effectivePrice} {b.price_override !== null && b.price_override !== undefined ? '(Overridden)' : ''})
                             <div className="flex items-center space-x-3">
-                              <button 
+                              <button
                                 onClick={() => handleSendConsultationEmail(selectedClient.email, selectedClient.name, b.id)}
                                 className="text-[10px] text-[#693F00] underline hover:text-black"
                               >
                                 Send Intake Form
                               </button>
-                              <button 
+                              <button
                                 onClick={() => handleSendReviewEmail(selectedClient.email, selectedClient.name, b.id)}
                                 className="text-[10px] text-amber-700 underline hover:text-black"
                               >
@@ -1603,8 +1717,8 @@ export default function AdminDashboard() {
                           }
                         }}
                         className={`px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider transition ${
-                          review.is_visible 
-                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' 
+                          review.is_visible
+                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                             : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
                         }`}
                       >
@@ -1643,14 +1757,14 @@ export default function AdminDashboard() {
             <form onSubmit={handleAddGalleryImage} className="space-y-4 p-4 bg-[#FAF9F6] border rounded-2xl">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#2C332B]">Add New Gallery Image</h3>
               <input type="text" placeholder="Image Title" value={newImageTitle} onChange={(e) => setNewImageTitle(e.target.value)} className="w-full p-3 bg-white border rounded-xl text-sm" />
-              
+
               <div className="space-y-1">
                 <label className="block text-xs text-[#6B7280]">Upload Image File from Computer</label>
                 <input type="file" accept="image/*" onChange={handleFileUpload} className="w-full text-xs text-[#6B7280] file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#693F00] file:text-white hover:file:bg-[#523100]" />
               </div>
 
               <input type="url" required placeholder="Or Image URL" value={newImageUrl} onChange={(e) => setNewImageUrl(e.target.value)} className="w-full p-3 bg-white border rounded-xl text-sm" />
-              
+
               <button type="submit" disabled={savingGallery} className="w-full py-3 bg-[#693F00] text-white text-xs uppercase tracking-widest rounded-full">
                 {savingGallery ? 'Processing...' : 'Add Image to Gallery'}
               </button>
@@ -1921,7 +2035,7 @@ export default function AdminDashboard() {
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#2C332B] mb-1">Main Hero Subtext</label>
                 <textarea rows={2} value={heroSubtext} onChange={(e) => setHeroSubtext(e.target.value)} className="w-full p-3.5 bg-white border border-[#E5E7EB] rounded-xl text-sm" />
               </div>
-              
+
               <div className="border-t pt-4">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#2C332B] mb-1">Booking Section Title</label>
                 <input type="text" value={bookingTitle} onChange={(e) => setBookingTitle(e.target.value)} className="w-full p-3.5 bg-white border border-[#E5E7EB] rounded-xl text-sm" />
@@ -1943,7 +2057,7 @@ export default function AdminDashboard() {
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#2C332B] mb-1">Gallery Section Subtext</label>
                 <input type="text" value={gallerySubtext} onChange={(e) => setGallerySubtext(e.target.value)} className="w-full p-3.5 bg-white border border-[#E5E7EB] rounded-xl text-sm" />
               </div>
-              
+
               <div className="border-t pt-4">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#2C332B] mb-1">Reviews Section Heading</label>
                 <input type="text" value={reviewsHeading} onChange={(e) => setReviewsHeading(e.target.value)} className="w-full p-3.5 bg-white border border-[#E5E7EB] rounded-xl text-sm" />
@@ -1965,7 +2079,7 @@ export default function AdminDashboard() {
             <div className="bg-white max-w-lg w-full rounded-2xl p-6 sm:p-8 border border-[#E5E7EB] shadow-lg space-y-5 max-h-[90vh] overflow-y-auto">
               <div className="flex items-start justify-between border-b border-[#F3F4F6] pb-4">
                 <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-widest text-[#693F00]">Appointment Details</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-widest text-[#693F00]">Appointment &amp; Payment Details</span>
                   <h3 className="font-serif text-2xl text-[#2C332B] mt-0.5">{selectedBooking.client_name}</h3>
                   <p className="text-xs text-[#6B7280] mt-1">{formatUKDateTime(selectedBooking.start_time)}</p>
                 </div>
@@ -1977,6 +2091,69 @@ export default function AdminDashboard() {
                 >
                   <X className="w-4 h-4" />
                 </button>
+              </div>
+
+              {/* Booking & Payment Audit Box */}
+              <div className="p-4 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-2 text-xs">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Booking &amp; Payment Audit</span>
+                </div>
+                <div className="flex justify-between py-0.5">
+                  <span className="text-[#6B7280]">Booked On:</span>
+                  <span className="font-medium text-[#2C332B]">
+                    {selectedBooking.created_at ? formatUKDateTime(selectedBooking.created_at) : 'Not recorded'}
+                  </span>
+                </div>
+                {selectedBooking.receipt_ref && (
+                  <div className="flex justify-between py-0.5">
+                    <span className="text-[#6B7280]">Receipt Ref:</span>
+                    <span className="font-mono font-semibold text-[#2C332B]">{selectedBooking.receipt_ref}</span>
+                  </div>
+                )}
+                <div className="flex justify-between py-0.5">
+                  <span className="text-[#6B7280]">Deposit Paid Online:</span>
+                  <span className="font-semibold text-[#2C332B]">£{modalDepositPaid.toFixed(2)}</span>
+                </div>
+                {modalVoucherApplied > 0 && (
+                  <div className="flex justify-between py-0.5">
+                    <span className="text-[#6B7280]">Voucher ({selectedBooking.voucher_code || 'Applied'}):</span>
+                    <span className="font-semibold text-emerald-800">-£{modalVoucherApplied.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pt-1.5 border-t border-[#E5E7EB]">
+                  <span className="text-[#6B7280]">Remaining Balance Due:</span>
+                  <span className="font-bold text-sm text-[#693F00]">
+                    £{Number(selectedBooking.balance_due ?? 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="pt-1 flex items-center justify-between gap-2">
+                  {modalAlreadyPaidBalance || Number(selectedBooking.balance_due ?? 0) <= 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        Balance settled
+                        {selectedBooking.balance_paid_at ? ` (${formatUKDateTime(selectedBooking.balance_paid_at)})` : ''}
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={markingBalancePaid}
+                      onClick={handleMarkBalancePaidInModal}
+                      className="px-3 py-1.5 bg-[#2C332B] hover:bg-black text-white rounded-lg text-[11px] font-semibold uppercase tracking-wider disabled:opacity-50 cursor-pointer"
+                    >
+                      {markingBalancePaid
+                        ? 'Updating...'
+                        : `Mark £${Number(selectedBooking.balance_due ?? 0).toFixed(2)} Balance Paid`}
+                    </button>
+                  )}
+                  {selectedBooking.stripe_session_id && (
+                    <span className="font-mono text-[10px] text-[#6B7280] truncate max-w-[160px]" title={selectedBooking.stripe_session_id}>
+                      {selectedBooking.stripe_session_id}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2.5 text-xs">
@@ -2004,11 +2181,9 @@ export default function AdminDashboard() {
                   </div>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[#F9FAFB]">
-                  <span className="text-[#6B7280]">Price:</span>
+                  <span className="text-[#6B7280]">Current Total Price:</span>
                   <span className="font-semibold text-[#693F00]">
-                    £{selectedBooking.price_override !== null && selectedBooking.price_override !== undefined
-                      ? Number(selectedBooking.price_override)
-                      : (selectedBooking.treatments?.price_gbp || 0)}
+                    £{getEffectivePrice(selectedBooking).toFixed(2)}
                     {selectedBooking.price_override !== null && selectedBooking.price_override !== undefined ? ' (Overridden)' : ''}
                   </span>
                 </div>
@@ -2034,11 +2209,11 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Treatment / Bespoke Package Dropdown */}
+              {/* Treatment / Bespoke Package Dropdown + Live Balance Preview */}
               <div className="pt-2 border-t border-[#F3F4F6] space-y-3 text-xs">
                 <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#693F00]">
                   <Package className="w-3.5 h-3.5" />
-                  Treatment or Bespoke Package
+                  Treatment or Bespoke Package (Auto-Recalculates Balance)
                 </span>
 
                 <form onSubmit={handleSaveTreatmentOrBespoke} className="p-4 bg-[#FAF9F6] border border-[#E5E7EB] rounded-xl space-y-3">
@@ -2110,12 +2285,32 @@ export default function AdminDashboard() {
                     </div>
                   )}
 
+                  <div className="p-3 bg-white border border-[#E5E7EB] rounded-xl space-y-1 text-[11px]">
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">New Total Price:</span>
+                      <span className="font-semibold">£{modalDraftPrice.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Less Deposit &amp; Voucher:</span>
+                      <span>-£{(modalDepositPaid + modalVoucherApplied).toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-[#693F00] pt-1 border-t border-[#F3F4F6]">
+                      <span>Recalculated Balance Due:</span>
+                      <span>£{modalBalanceCalc.balanceDue.toFixed(2)}</span>
+                    </div>
+                    {modalBalanceCalc.extraOwedIfAlreadySettled > 0 && (
+                      <p className="text-amber-800 pt-1">
+                        Balance was previously marked paid — <strong>£{modalBalanceCalc.extraOwedIfAlreadySettled.toFixed(2)}</strong> extra owed if price increased.
+                      </p>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
                     disabled={savingBespoke}
                     className="w-full py-2.5 bg-[#693F00] text-white text-xs font-semibold uppercase tracking-wider rounded-full hover:bg-[#523100] transition cursor-pointer"
                   >
-                    {savingBespoke ? 'Saving...' : 'Save Selection'}
+                    {savingBespoke ? 'Saving...' : 'Save Selection & Update Balance'}
                   </button>
                 </form>
               </div>
