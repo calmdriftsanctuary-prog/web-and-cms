@@ -1345,7 +1345,7 @@ export default function V2AdminDashboard() {
                 </div>
               </div>
               <Link
-                href="/v2/admin/calendar"
+                href="/v2/admin/availability"
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FAF9F6] border border-[#693F00] text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:bg-[#693F00] hover:text-white transition whitespace-nowrap"
               >
                 <Clock className="w-3.5 h-3.5" />
