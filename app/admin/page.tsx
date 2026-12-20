@@ -1254,15 +1254,6 @@ export default function V2AdminDashboard() {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* Prominent Availability Windows CTA */}
-            <Link
-              href="/v2/admin/calendar"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[#693F00] hover:bg-[#523100] text-white text-xs font-semibold uppercase tracking-wider shadow-sm transition whitespace-nowrap"
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Availability Windows</span>
-            </Link>
-
             {/* Mobile Dropdown Menu Selector */}
             <div className="block md:hidden w-full">
               <select
@@ -1288,13 +1279,10 @@ export default function V2AdminDashboard() {
             {/* Desktop Pill Navigation */}
             <div className="hidden md:flex flex-wrap bg-white p-1 rounded-full border border-[#E5E7EB] shadow-sm items-center gap-1">
               <Link href="/v2/admin/calendar" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
-                Availability Windows ↗️
+                Calendar ↗️
               </Link>
-              <Link href="/v2/book" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
-                v2 Book ↗️
-              </Link>
-              <Link href="/v2/vouchers" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
-                v2 Vouchers ↗️
+              <Link href="/admin/vouchers" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#693F00] hover:text-[#2C332B] transition">
+                Vouchers ↗️
               </Link>
               <Link href="/admin/loyalty" className="px-3 py-2 rounded-full text-xs font-semibold uppercase tracking-wider text-[#6B7280] hover:text-[#2C332B] transition">
                 Loyalty ↗️
@@ -1338,10 +1326,9 @@ export default function V2AdminDashboard() {
             </div>
 
             {/* Quick Links for Mobile Sub-pages */}
-            <div className="flex md:hidden items-center justify-between gap-2 px-1 overflow-x-auto py-1">
-              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Availability Windows ↗️</Link>
-              <Link href="/v2/book" className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] underline whitespace-nowrap">v2 Book ↗️</Link>
-              <Link href="/v2/vouchers" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">v2 Vouchers ↗️</Link>
+            <div className="flex md:hidden items-center justify-between gap-3 px-1 overflow-x-auto py-1">
+              <Link href="/v2/admin/calendar" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Calendar ↗️</Link>
+              <Link href="/admin/vouchers" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Vouchers ↗️</Link>
               <Link href="/admin/receipts" className="text-xs font-semibold uppercase tracking-wider text-[#693F00] underline whitespace-nowrap">Receipts ↗️</Link>
             </div>
           </div>
